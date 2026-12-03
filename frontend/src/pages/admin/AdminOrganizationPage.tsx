@@ -13,6 +13,9 @@ import {
   GlobeLock,
   Trash2,
   UserPlus,
+  Pencil,
+  Sparkles,
+  Copy,
 } from 'lucide-react';
 import {
   authApi,
@@ -25,6 +28,7 @@ import type {
   CurrentLicenseInfo,
   DepartmentItem,
   DepartmentMemberItem,
+  LicenseGeneratedInfo,
   LicenseHistoryItem,
   OrganizationDetail,
   StorageAnalytics,
@@ -55,7 +59,7 @@ function formatDate(dateStr?: string): string {
 }
 
 export const AdminOrganizationPage: React.FC = () => {
-  const { updateUser } = useAuth();
+  const { user: currentUser, updateUser } = useAuth();
   const [activeTab, setActiveTab] = useState<OrgTab>('overview');
   const [isLoading, setIsLoading] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -76,15 +80,16 @@ export const AdminOrganizationPage: React.FC = () => {
   const [allowedIpRanges, setAllowedIpRanges] = useState('');
   const [isSavingOrg, setIsSavingOrg] = useState(false);
 
-  // Create Department Modal
-  const [showCreateDeptModal, setShowCreateDeptModal] = useState(false);
+  // Create / Edit Department Modal
+  const [showDeptModal, setShowDeptModal] = useState(false);
+  const [editingDept, setEditingDept] = useState<DepartmentItem | null>(null);
   const [deptName, setDeptName] = useState('');
   const [deptCode, setDeptCode] = useState('');
   const [deptDesc, setDeptDesc] = useState('');
   const [deptParentId, setDeptParentId] = useState('');
   const [deptQuotaGb, setDeptQuotaGb] = useState('');
-  const [isCreatingDept, setIsCreatingDept] = useState(false);
-  const [createDeptError, setCreateDeptError] = useState('');
+  const [isSavingDept, setIsSavingDept] = useState(false);
+  const [deptFormError, setDeptFormError] = useState('');
 
   // Department Members Modal
   const [inspectDept, setInspectDept] = useState<DepartmentItem | null>(null);
@@ -100,6 +105,20 @@ export const AdminOrganizationPage: React.FC = () => {
   const [licenseKeyInput, setLicenseKeyInput] = useState('');
   const [isActivatingLicense, setIsActivatingLicense] = useState(false);
   const [licenseError, setLicenseError] = useState('');
+
+  // Super Admin License Generator Modal
+  const [showGenerateModal, setShowGenerateModal] = useState(false);
+  const [genOrgSlug, setGenOrgSlug] = useState('');
+  const [genTier, setGenTier] = useState<'STARTER' | 'BUSINESS' | 'ENTERPRISE'>('BUSINESS');
+  const [genMaxUsers, setGenMaxUsers] = useState('50');
+  const [genStorageGb, setGenStorageGb] = useState('100');
+  const [genValidDays, setGenValidDays] = useState('365');
+  const [genGraceDays, setGenGraceDays] = useState('14');
+  const [genFingerprint, setGenFingerprint] = useState('');
+  const [isGeneratingLicense, setIsGeneratingLicense] = useState(false);
+  const [generateError, setGenerateError] = useState('');
+  const [generatedResult, setGeneratedResult] = useState<LicenseGeneratedInfo | null>(null);
+  const [copiedGeneratedKey, setCopiedGeneratedKey] = useState(false);
 
   const syncOrgForm = (detail: OrganizationDetail) => {
     setOrgName(detail.name || '');
@@ -190,38 +209,113 @@ export const AdminOrganizationPage: React.FC = () => {
     }
   };
 
-  const handleCreateDepartment = async (e: React.FormEvent) => {
+  const openCreateDepartmentModal = () => {
+    setEditingDept(null);
+    setDeptName('');
+    setDeptCode('');
+    setDeptDesc('');
+    setDeptParentId('');
+    setDeptQuotaGb('');
+    setDeptFormError('');
+    setShowDeptModal(true);
+  };
+
+  const openEditDepartmentModal = (dept: DepartmentItem) => {
+    setEditingDept(dept);
+    setDeptName(dept.name);
+    setDeptCode(dept.code);
+    setDeptDesc(dept.description || '');
+    setDeptParentId(dept.parent_id || '');
+    setDeptQuotaGb(dept.storage_quota_gb ? String(dept.storage_quota_gb) : '');
+    setDeptFormError('');
+    setShowDeptModal(true);
+  };
+
+  const handleSaveDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCreateDeptError('');
-    setIsCreatingDept(true);
+    setDeptFormError('');
+    setIsSavingDept(true);
     try {
       const quotaNum = deptQuotaGb.trim() ? Number(deptQuotaGb) : undefined;
       if (quotaNum !== undefined && (Number.isNaN(quotaNum) || quotaNum < 1)) {
-        setCreateDeptError('Storage quota must be at least 1 GB.');
-        setIsCreatingDept(false);
+        setDeptFormError('Storage quota must be at least 1 GB.');
+        setIsSavingDept(false);
         return;
       }
 
-      const created = await departmentsApi.create({
-        name: deptName.trim(),
-        code: deptCode.trim().toUpperCase(),
-        description: deptDesc.trim() || undefined,
-        parent_id: deptParentId || undefined,
-        storage_quota_gb: quotaNum,
-      });
+      if (editingDept) {
+        const updated = await departmentsApi.update(editingDept.id, {
+          name: deptName.trim(),
+          code: deptCode.trim().toUpperCase(),
+          description: deptDesc.trim() || null,
+          parent_id: deptParentId || null,
+          storage_quota_gb: quotaNum ?? null,
+        });
+        setBanner({ type: 'success', text: `Updated department "${updated.name}" (${updated.code}).` });
+      } else {
+        const created = await departmentsApi.create({
+          name: deptName.trim(),
+          code: deptCode.trim().toUpperCase(),
+          description: deptDesc.trim() || undefined,
+          parent_id: deptParentId || undefined,
+          storage_quota_gb: quotaNum,
+        });
+        setBanner({ type: 'success', text: `Created department "${created.name}" (${created.code}).` });
+      }
 
-      setShowCreateDeptModal(false);
-      setDeptName('');
-      setDeptCode('');
-      setDeptDesc('');
-      setDeptParentId('');
-      setDeptQuotaGb('');
-      setBanner({ type: 'success', text: `Created department "${created.name}" (${created.code}).` });
+      setShowDeptModal(false);
       await loadAll();
     } catch (err) {
-      setCreateDeptError(getApiErrorMessage(err, 'Unable to create department.'));
+      setDeptFormError(getApiErrorMessage(err, editingDept ? 'Unable to update department.' : 'Unable to create department.'));
     } finally {
-      setIsCreatingDept(false);
+      setIsSavingDept(false);
+    }
+  };
+
+  const openGenerateLicenseModal = () => {
+    setGenOrgSlug(orgDetail?.slug || '');
+    setGenTier('BUSINESS');
+    setGenMaxUsers(String(licenseInfo?.max_users || 50));
+    setGenStorageGb(String(licenseInfo?.storage_limit_gb || 100));
+    setGenValidDays('365');
+    setGenGraceDays('14');
+    setGenFingerprint(licenseInfo?.machine_fingerprint || '');
+    setGenerateError('');
+    setGeneratedResult(null);
+    setCopiedGeneratedKey(false);
+    setShowGenerateModal(true);
+  };
+
+  const handleGenerateLicense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGenerateError('');
+    setIsGeneratingLicense(true);
+    setCopiedGeneratedKey(false);
+    try {
+      const result = await licensesApi.generate({
+        organization_slug: genOrgSlug.trim().toLowerCase(),
+        tier: genTier,
+        max_users: Number(genMaxUsers),
+        storage_limit_gb: Number(genStorageGb),
+        valid_days: Number(genValidDays),
+        grace_period_days: Number(genGraceDays),
+        machine_fingerprint: genFingerprint.trim() || undefined,
+      });
+      setGeneratedResult(result);
+    } catch (err) {
+      setGenerateError(getApiErrorMessage(err, 'Failed to generate signed license key.'));
+    } finally {
+      setIsGeneratingLicense(false);
+    }
+  };
+
+  const handleCopyGeneratedKey = async () => {
+    if (!generatedResult?.license_key) return;
+    try {
+      await navigator.clipboard.writeText(generatedResult.license_key);
+      setCopiedGeneratedKey(true);
+    } catch {
+      // clipboard fallback ignored
     }
   };
 
@@ -593,10 +687,7 @@ export const AdminOrganizationPage: React.FC = () => {
               variant="primary"
               size="sm"
               leftIcon={<Plus className="w-4 h-4" />}
-              onClick={() => {
-                setCreateDeptError('');
-                setShowCreateDeptModal(true);
-              }}
+              onClick={openCreateDepartmentModal}
             >
               New Department
             </Button>
@@ -654,14 +745,24 @@ export const AdminOrganizationPage: React.FC = () => {
                             : 'Organization Shared Pool'}
                         </td>
                         <td className="py-3.5 px-4 text-right">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            leftIcon={<Users2 className="w-3.5 h-3.5 text-slate-500" />}
-                            onClick={() => openDepartmentMembers(dept)}
-                          >
-                            Manage Members
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              leftIcon={<Pencil className="w-3.5 h-3.5 text-slate-500" />}
+                              onClick={() => openEditDepartmentModal(dept)}
+                            >
+                              Edit
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              leftIcon={<Users2 className="w-3.5 h-3.5 text-slate-500" />}
+                              onClick={() => openDepartmentMembers(dept)}
+                            >
+                              Manage Members
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -692,18 +793,31 @@ export const AdminOrganizationPage: React.FC = () => {
                 </div>
               </div>
 
-              <Button
-                variant="primary"
-                size="sm"
-                leftIcon={<KeyRound className="w-4 h-4" />}
-                onClick={() => {
-                  setLicenseError('');
-                  setLicenseKeyInput('');
-                  setShowLicenseModal(true);
-                }}
-              >
-                Activate License Key
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {currentUser?.role === 'SUPER_ADMIN' && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leftIcon={<Sparkles className="w-4 h-4" />}
+                    onClick={openGenerateLicenseModal}
+                  >
+                    Generate License Key
+                  </Button>
+                )}
+
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<KeyRound className="w-4 h-4" />}
+                  onClick={() => {
+                    setLicenseError('');
+                    setLicenseKeyInput('');
+                    setShowLicenseModal(true);
+                  }}
+                >
+                  Activate License Key
+                </Button>
+              </div>
             </div>
 
             {licenseInfo?.warning && (
@@ -829,18 +943,22 @@ export const AdminOrganizationPage: React.FC = () => {
         </div>
       )}
 
-      {/* Create Department Modal */}
+      {/* Create / Edit Department Modal */}
       <Modal
-        isOpen={showCreateDeptModal}
-        onClose={() => setShowCreateDeptModal(false)}
+        isOpen={showDeptModal}
+        onClose={() => setShowDeptModal(false)}
         icon={<Layers className="w-5 h-5" />}
-        title="Create Department"
-        description="Add a new organizational unit for letter routing and team access."
+        title={editingDept ? `Edit Department (${editingDept.code})` : 'Create Department'}
+        description={
+          editingDept
+            ? 'Update department name, routing code, parent branch, or storage quota.'
+            : 'Add a new organizational unit for letter routing and team access.'
+        }
       >
-        <form onSubmit={handleCreateDepartment} className="space-y-4">
-          {createDeptError && (
+        <form onSubmit={handleSaveDepartment} className="space-y-4">
+          {deptFormError && (
             <div className="rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-sm text-red-800">
-              {createDeptError}
+              {deptFormError}
             </div>
           )}
 
@@ -884,11 +1002,13 @@ export const AdminOrganizationPage: React.FC = () => {
                 className={FIELD_CLASS}
               >
                 <option value="">Top-level department</option>
-                {departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.code})
-                  </option>
-                ))}
+                {departments
+                  .filter((d) => !editingDept || d.id !== editingDept.id)
+                  .map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.code})
+                    </option>
+                  ))}
               </select>
             </div>
 
@@ -905,11 +1025,11 @@ export const AdminOrganizationPage: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-            <Button variant="ghost" type="button" onClick={() => setShowCreateDeptModal(false)}>
+            <Button variant="ghost" type="button" onClick={() => setShowDeptModal(false)}>
               Cancel
             </Button>
-            <Button variant="primary" type="submit" isLoading={isCreatingDept}>
-              Create Department
+            <Button variant="primary" type="submit" isLoading={isSavingDept}>
+              {editingDept ? 'Save Department' : 'Create Department'}
             </Button>
           </div>
         </form>
@@ -1051,6 +1171,129 @@ export const AdminOrganizationPage: React.FC = () => {
             </Button>
             <Button variant="primary" type="submit" isLoading={isActivatingLicense}>
               Activate License
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Super Admin Generate Offline License Key Modal */}
+      <Modal
+        isOpen={showGenerateModal}
+        onClose={() => setShowGenerateModal(false)}
+        icon={<Sparkles className="w-5 h-5" />}
+        title="Generate Offline License Key"
+        description="Issue a signed cryptographic license token (Super Admin only)."
+        maxWidth="lg"
+      >
+        <form onSubmit={handleGenerateLicense} className="space-y-4">
+          {generateError && (
+            <div className="rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-sm text-red-800">
+              {generateError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Input
+              label="Organization Slug"
+              labelClassName={FIELD_LABEL_CLASS}
+              placeholder="e.g. wine-tech"
+              value={genOrgSlug}
+              onChange={(e) => setGenOrgSlug(e.target.value)}
+              required
+            />
+
+            <div>
+              <label className={FIELD_LABEL_CLASS}>License Tier</label>
+              <select
+                value={genTier}
+                onChange={(e) => setGenTier(e.target.value as 'STARTER' | 'BUSINESS' | 'ENTERPRISE')}
+                className={FIELD_CLASS}
+              >
+                <option value="STARTER">STARTER</option>
+                <option value="BUSINESS">BUSINESS</option>
+                <option value="ENTERPRISE">ENTERPRISE</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+            <Input
+              label="Max Users"
+              labelClassName={FIELD_LABEL_CLASS}
+              type="number"
+              min="1"
+              value={genMaxUsers}
+              onChange={(e) => setGenMaxUsers(e.target.value)}
+              required
+            />
+            <Input
+              label="Storage GB"
+              labelClassName={FIELD_LABEL_CLASS}
+              type="number"
+              min="1"
+              value={genStorageGb}
+              onChange={(e) => setGenStorageGb(e.target.value)}
+              required
+            />
+            <Input
+              label="Valid Days"
+              labelClassName={FIELD_LABEL_CLASS}
+              type="number"
+              min="1"
+              value={genValidDays}
+              onChange={(e) => setGenValidDays(e.target.value)}
+              required
+            />
+            <Input
+              label="Grace Days"
+              labelClassName={FIELD_LABEL_CLASS}
+              type="number"
+              min="0"
+              value={genGraceDays}
+              onChange={(e) => setGenGraceDays(e.target.value)}
+              required
+            />
+          </div>
+
+          <Input
+            label="Node Hardware Fingerprint (Optional)"
+            labelClassName={FIELD_LABEL_CLASS}
+            placeholder="NODE-XXXX-XXXX-XXXX-XXXX (leave blank for portable key)"
+            value={genFingerprint}
+            onChange={(e) => setGenFingerprint(e.target.value)}
+          />
+
+          {generatedResult && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-emerald-900">
+                  Signed {generatedResult.tier} Key Issued (expires {formatDate(generatedResult.expires_at)})
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  leftIcon={<Copy className="w-3.5 h-3.5" />}
+                  onClick={handleCopyGeneratedKey}
+                >
+                  {copiedGeneratedKey ? 'Copied' : 'Copy Key'}
+                </Button>
+              </div>
+              <textarea
+                readOnly
+                rows={3}
+                value={generatedResult.license_key}
+                className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none"
+              />
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <Button variant="ghost" type="button" onClick={() => setShowGenerateModal(false)}>
+              Close
+            </Button>
+            <Button variant="primary" type="submit" isLoading={isGeneratingLicense}>
+              Generate Signed Key
             </Button>
           </div>
         </form>

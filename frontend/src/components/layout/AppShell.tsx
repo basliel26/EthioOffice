@@ -75,10 +75,10 @@ export const AppShell: React.FC = () => {
     if (path.startsWith('/letters/outward')) return 'Outward Letters';
     if (path.startsWith('/letters/memos')) return 'Internal Memos';
     if (path.startsWith('/letters')) return 'Letter Registry';
-    if (path.startsWith('/admin/organization')) return 'Organization Profile';
+    if (path.startsWith('/admin/organization')) return 'Organization & Licensing';
     if (path.startsWith('/admin/audit')) return 'Audit Ledger & Compliance';
     if (path.startsWith('/admin/users')) return 'Employee Directory';
-    if (path.startsWith('/profile')) return 'User Profile';
+    if (path.startsWith('/profile')) return 'Profile & Security';
     return 'Workspace';
   };
 

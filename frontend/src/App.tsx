@@ -22,8 +22,8 @@ const ProtectedLayout: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-zinc-50 text-xs text-zinc-400">
-        እየተጫነ ነው (Loading EthioOffice)...
+      <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 text-sm text-slate-500">
+        Loading workspace...
       </div>
     );
   }
@@ -45,8 +45,8 @@ const ProtectedEditorRoute: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-zinc-50 text-xs text-zinc-400">
-        እየተጫነ ነው (Loading EthioOffice Document)...
+      <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 text-sm text-slate-500">
+        Loading document...
       </div>
     );
   }
@@ -56,6 +56,15 @@ const ProtectedEditorRoute: React.FC = () => {
   }
 
   return <DocumentEditorPage />;
+};
+
+const AdminRoute: React.FC<{ children: React.ReactElement }> = ({ children }) => {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
+  if (!isAdmin) {
+    return <Navigate to="/drive/personal" replace />;
+  }
+  return children;
 };
 
 export default function App() {
@@ -97,9 +106,30 @@ export default function App() {
             <Route path="/search" element={<SearchPage />} />
 
             {/* Admin & Compliance */}
-            <Route path="/admin/organization" element={<AdminOrganizationPage />} />
-            <Route path="/admin/audit" element={<AdminAuditPage />} />
-            <Route path="/admin/users" element={<AdminUsersPage />} />
+            <Route
+              path="/admin/organization"
+              element={
+                <AdminRoute>
+                  <AdminOrganizationPage />
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/admin/audit"
+              element={
+                <AdminRoute>
+                  <AdminAuditPage />
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/admin/users"
+              element={
+                <AdminRoute>
+                  <AdminUsersPage />
+                </AdminRoute>
+              }
+            />
 
             {/* User Profile */}
             <Route path="/profile" element={<UserProfilePage />} />

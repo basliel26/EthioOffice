@@ -22,13 +22,13 @@ from app.schemas.iam import (
     SessionResponse,
     CreateUserRequest,
     UpdateUserRoleRequest,
+    AdminUserUpdateRequest,
 )
 from app.schemas.auth import (
     UserResponse,
     DepartmentSummary,
     OrganizationSummary,
     ProfileUpdateRequest,
-    ChangePasswordRequest,
     AdminResetPasswordRequest,
     UserLockRequest,
 )
@@ -291,6 +291,88 @@ def update_user_role(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+@router.patch("/users/{user_id}", response_model=UserResponse)
+def admin_update_user(
+    user_id: uuid.UUID,
+    payload: AdminUserUpdateRequest,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    """
+    Administratively update employee name, phone number, or active status.
+    """
+    try:
+        updated = IAMService.admin_update_user(
+            db=db,
+            org_id=current_admin.organization_id,
+            user_id=user_id,
+            actor=current_admin,
+            full_name=payload.full_name,
+            phone_number=payload.phone_number,
+            is_active=payload.is_active,
+            fields_set=payload.model_fields_set,
+        )
+        return build_user_response(updated)
+    except AuthenticationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/users/{user_id}/sessions", response_model=List[SessionResponse])
+def admin_list_user_sessions(
+    user_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    """
+    List active sessions for a specific organization employee.
+    """
+    try:
+        sessions = IAMService.admin_list_user_sessions(
+            db=db,
+            org_id=current_admin.organization_id,
+            user_id=user_id,
+            actor=current_admin,
+        )
+        return [
+            SessionResponse(
+                id=s.id,
+                client_ip=s.client_ip,
+                user_agent=s.user_agent,
+                last_active_at=s.last_active_at,
+                created_at=s.created_at,
+                is_current=False,
+            )
+            for s in sessions
+        ]
+    except AuthenticationError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post("/users/{user_id}/sessions/{session_id}/revoke")
+def admin_revoke_user_session(
+    user_id: uuid.UUID,
+    session_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    """
+    Remotely revoke a specific session belonging to an employee in the admin's organization.
+    """
+    try:
+        success = IAMService.admin_revoke_user_session(
+            db=db,
+            org_id=current_admin.organization_id,
+            user_id=user_id,
+            session_id=session_id,
+            actor=current_admin,
+        )
+        if not success:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return {"message": "Employee session revoked successfully"}
+    except AuthenticationError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
 @router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def create_organization_user(
     payload: CreateUserRequest,
@@ -370,30 +452,6 @@ def update_profile(
         return build_user_response(updated_user)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-
-@router.post("/change-password")
-def change_password(
-    payload: ChangePasswordRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """
-    Self-service password change: validates old password, enforces complexity rules,
-    and invalidates all existing sessions.
-    """
-    try:
-        IAMService.change_password(
-            db=db,
-            user=current_user,
-            current_password=payload.current_password,
-            new_password=payload.new_password,
-        )
-        return {"message": "የይለፍ ቃል በተሳካ ሁኔታ ተቀይሯል (Password changed successfully)"}
-    except AuthenticationError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    except PasswordValidationError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
 
 
 @router.post("/users/{user_id}/lock")

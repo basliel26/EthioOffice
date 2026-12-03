@@ -47,7 +47,11 @@ import type {
   UserSessionItem,
   CurrentLicenseInfo,
   LicenseHistoryItem,
+  LicenseGeneratePayload,
+  LicenseGeneratedInfo,
+  AdminUserUpdatePayload,
   DepartmentCreatePayload,
+  DepartmentUpdatePayload,
 } from './types';
 
 export const api = axios.create({
@@ -123,6 +127,18 @@ export const authApi = {
   },
   updateUserRole: async (userId: string, role: string): Promise<UserProfile> => {
     const res = await api.patch<UserProfile>(`/auth/users/${userId}/role`, { role });
+    return res.data;
+  },
+  updateUser: async (userId: string, payload: AdminUserUpdatePayload): Promise<UserProfile> => {
+    const res = await api.patch<UserProfile>(`/auth/users/${userId}`, payload);
+    return res.data;
+  },
+  listUserSessions: async (userId: string): Promise<UserSessionItem[]> => {
+    const res = await api.get<UserSessionItem[]>(`/auth/users/${userId}/sessions`);
+    return res.data;
+  },
+  revokeUserSession: async (userId: string, sessionId: string): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>(`/auth/users/${userId}/sessions/${sessionId}/revoke`);
     return res.data;
   },
   listSessions: async (): Promise<UserSessionItem[]> => {
@@ -865,6 +881,10 @@ export const departmentsApi = {
     const res = await api.post<DepartmentItem>('/departments', payload);
     return res.data;
   },
+  update: async (departmentId: string, payload: DepartmentUpdatePayload): Promise<DepartmentItem> => {
+    const res = await api.patch<DepartmentItem>(`/departments/${departmentId}`, payload);
+    return res.data;
+  },
   listMembers: async (departmentId: string): Promise<DepartmentMemberItem[]> => {
     const res = await api.get<DepartmentMemberItem[]>(`/departments/${departmentId}/members`);
     return res.data;
@@ -904,6 +924,10 @@ export const licensesApi = {
   },
   getHistory: async (): Promise<LicenseHistoryItem[]> => {
     const res = await api.get<LicenseHistoryItem[]>('/licenses/history');
+    return res.data;
+  },
+  generate: async (payload: LicenseGeneratePayload): Promise<LicenseGeneratedInfo> => {
+    const res = await api.post<LicenseGeneratedInfo>('/licenses/generate', payload);
     return res.data;
   },
 };

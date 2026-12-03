@@ -702,3 +702,106 @@ class IAMService:
         db.refresh(user)
         return user
 
+    @classmethod
+    def admin_update_user(
+        cls,
+        db: Session,
+        org_id: uuid.UUID,
+        user_id: uuid.UUID,
+        actor: User,
+        full_name: Optional[str] = None,
+        phone_number: Optional[str] = None,
+        is_active: Optional[bool] = None,
+        fields_set: Optional[set] = None,
+    ) -> User:
+        """
+        Administrative update of an employee's name, contact phone, or active status.
+        Deactivating an employee terminates active refresh sessions immediately.
+        """
+        if not (actor.is_admin or actor.is_superuser):
+            raise AuthenticationError("Admin privileges required")
+
+        user = db.query(User).filter(User.id == user_id, User.organization_id == org_id).first()
+        if not user:
+            raise AuthenticationError("User not found")
+
+        if user.is_superuser and not actor.is_superuser:
+            raise AuthenticationError("Cannot modify a Super Admin")
+
+        provided = fields_set or set()
+        changes = {}
+
+        if "full_name" in provided and full_name is not None:
+            clean_name = full_name.strip()
+            if len(clean_name) < 2:
+                raise AuthenticationError("Full name must be at least 2 characters")
+            if clean_name != user.full_name:
+                changes["full_name"] = {"old": user.full_name, "new": clean_name}
+                user.full_name = clean_name
+
+        if "phone_number" in provided:
+            clean_phone = phone_number.strip() if phone_number else None
+            if clean_phone != user.phone_number:
+                changes["phone_number"] = {"old": user.phone_number, "new": clean_phone}
+                user.phone_number = clean_phone
+
+        if "is_active" in provided and is_active is not None:
+            if user.id == actor.id and not is_active:
+                raise AuthenticationError("Cannot deactivate your own account")
+            if is_active != user.is_active:
+                changes["is_active"] = {"old": user.is_active, "new": is_active}
+                user.is_active = is_active
+                if not is_active:
+                    db.query(UserSession).filter(UserSession.user_id == user.id).delete()
+
+        if changes:
+            audit = AuditLog(
+                organization_id=org_id,
+                user_id=actor.id,
+                action=AuditAction.USER_UPDATE,
+                target_type="USER",
+                target_id=user.id,
+                target_name=user.full_name,
+                details={
+                    "action": "USER_UPDATED_BY_ADMIN",
+                    "target_email": user.email,
+                    "changes": changes,
+                },
+            )
+            db.add(audit)
+            db.commit()
+            db.refresh(user)
+
+        return user
+
+    @classmethod
+    def admin_list_user_sessions(
+        cls,
+        db: Session,
+        org_id: uuid.UUID,
+        user_id: uuid.UUID,
+        actor: User,
+    ) -> List[UserSession]:
+        if not (actor.is_admin or actor.is_superuser):
+            raise AuthenticationError("Admin privileges required")
+        user = db.query(User).filter(User.id == user_id, User.organization_id == org_id).first()
+        if not user:
+            raise AuthenticationError("User not found")
+        return cls.list_active_sessions(db, user.id)
+
+    @classmethod
+    def admin_revoke_user_session(
+        cls,
+        db: Session,
+        org_id: uuid.UUID,
+        user_id: uuid.UUID,
+        session_id: uuid.UUID,
+        actor: User,
+    ) -> bool:
+        if not (actor.is_admin or actor.is_superuser):
+            raise AuthenticationError("Admin privileges required")
+        user = db.query(User).filter(User.id == user_id, User.organization_id == org_id).first()
+        if not user:
+            raise AuthenticationError("User not found")
+        return cls.revoke_session(db, user.id, session_id)
+

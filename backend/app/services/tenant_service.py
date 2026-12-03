@@ -301,6 +301,136 @@ class TenantService:
         return result
 
     @classmethod
+    def update_department(
+        cls,
+        db: Session,
+        org_id: uuid.UUID,
+        dept_id: uuid.UUID,
+        payload: DepartmentUpdate,
+        actor: User,
+    ) -> DepartmentResponse:
+        CapabilityService.verify_organization_write_access(db, org_id)
+
+        dept = (
+            db.query(Department)
+            .filter(Department.id == dept_id, Department.organization_id == org_id)
+            .first()
+        )
+        if not dept:
+            raise DepartmentNotFoundError("Department not found in this organization")
+
+        fields_set = payload.model_fields_set
+        new_name = payload.name.strip() if "name" in fields_set and payload.name else dept.name
+        new_code = payload.code.strip().upper() if "code" in fields_set and payload.code else dept.code
+
+        if new_name != dept.name or new_code != dept.code:
+            conflict = (
+                db.query(Department)
+                .filter(
+                    Department.organization_id == org_id,
+                    Department.id != dept.id,
+                    (Department.name == new_name) | (Department.code == new_code),
+                )
+                .first()
+            )
+            if conflict:
+                raise DepartmentConflictError(
+                    f"Department with code '{new_code}' or name '{new_name}' already exists in this organization"
+                )
+
+        if "parent_id" in fields_set:
+            if payload.parent_id is None:
+                dept.parent_id = None
+            else:
+                if payload.parent_id == dept.id:
+                    raise DepartmentHierarchyError("A department cannot be its own parent")
+                if not CapabilityService.has_capability(db, org_id, Capability.DEPARTMENT_HIERARCHY):
+                    raise FeatureNotLicensedError(
+                        "Subdepartments hierarchy requires a Business or Enterprise license tier"
+                    )
+                parent = (
+                    db.query(Department)
+                    .filter(Department.id == payload.parent_id, Department.organization_id == org_id)
+                    .first()
+                )
+                if not parent:
+                    raise DepartmentNotFoundError("Parent department not found")
+                # Prevent hierarchy cycles
+                cursor_id = parent.parent_id
+                while cursor_id is not None:
+                    if cursor_id == dept.id:
+                        raise DepartmentHierarchyError("Circular department hierarchy detected")
+                    ancestor = (
+                        db.query(Department)
+                        .filter(Department.id == cursor_id, Department.organization_id == org_id)
+                        .first()
+                    )
+                    cursor_id = ancestor.parent_id if ancestor else None
+                dept.parent_id = payload.parent_id
+
+        dept.name = new_name
+        dept.code = new_code
+        if "description" in fields_set:
+            dept.description = payload.description.strip() if payload.description else None
+        if "storage_quota_gb" in fields_set:
+            dept.storage_quota_bytes = (
+                int(payload.storage_quota_gb * (1024 ** 3))
+                if payload.storage_quota_gb and payload.storage_quota_gb > 0
+                else None
+            )
+
+        # Keep Company Drive root folder name synced with department name & code
+        root_folder = (
+            db.query(FileItem)
+            .filter(
+                FileItem.organization_id == org_id,
+                FileItem.department_id == dept.id,
+                FileItem.parent_id.is_(None),
+                FileItem.drive_type == DriveType.COMPANY,
+                FileItem.is_folder.is_(True),
+            )
+            .first()
+        )
+        if root_folder:
+            root_folder.name = f"{dept.name} ({dept.code})"
+
+        audit = AuditLog(
+            organization_id=org_id,
+            user_id=actor.id,
+            action=AuditAction.CONFIG_CHANGE,
+            target_type="DEPARTMENT",
+            target_id=dept.id,
+            target_name=dept.name,
+            details={"code": dept.code, "updated_fields": sorted(fields_set)},
+        )
+        db.add(audit)
+        db.commit()
+        db.refresh(dept)
+
+        leads = [ud.user.full_name for ud in dept.members if ud.is_department_lead and ud.user]
+        subdept_count = db.query(Department).filter(Department.parent_id == dept.id).count()
+        quota_gb = round(dept.storage_quota_bytes / (1024 ** 3), 2) if dept.storage_quota_bytes else None
+        used_gb = round(dept.used_storage_bytes / (1024 ** 3), 3)
+        percent = round((dept.used_storage_bytes / dept.storage_quota_bytes * 100), 1) if dept.storage_quota_bytes else None
+
+        return DepartmentResponse(
+            id=dept.id,
+            name=dept.name,
+            code=dept.code,
+            description=dept.description,
+            parent_id=dept.parent_id,
+            member_count=len(dept.members),
+            subdepartment_count=subdept_count,
+            storage_quota_bytes=dept.storage_quota_bytes,
+            used_storage_bytes=dept.used_storage_bytes,
+            storage_quota_gb=quota_gb,
+            used_storage_gb=used_gb,
+            percent_used=percent,
+            leads=leads,
+            created_at=dept.created_at,
+        )
+
+    @classmethod
     def assign_department_member(
         cls,
         db: Session,

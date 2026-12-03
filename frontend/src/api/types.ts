@@ -98,12 +98,50 @@ export interface LicenseHistoryItem {
   machine_fingerprint?: string;
 }
 
+export interface LicenseGeneratePayload {
+  organization_slug: string;
+  tier: 'STARTER' | 'BUSINESS' | 'ENTERPRISE' | string;
+  max_users: number;
+  storage_limit_gb: number;
+  valid_days: number;
+  grace_period_days: number;
+  machine_fingerprint?: string;
+  custom_features?: string[];
+}
+
+export interface LicenseGeneratedInfo {
+  license_key: string;
+  organization_slug: string;
+  tier: string;
+  max_users: number;
+  storage_limit_gb: number;
+  features: string[];
+  issued_at: string;
+  expires_at: string;
+  grace_period_days: number;
+  machine_fingerprint?: string;
+}
+
+export interface AdminUserUpdatePayload {
+  full_name?: string;
+  phone_number?: string;
+  is_active?: boolean;
+}
+
 export interface DepartmentCreatePayload {
   name: string;
   code: string;
   description?: string;
   parent_id?: string;
   storage_quota_gb?: number;
+}
+
+export interface DepartmentUpdatePayload {
+  name?: string;
+  code?: string;
+  description?: string | null;
+  parent_id?: string | null;
+  storage_quota_gb?: number | null;
 }
 
 export interface DepartmentSummary {

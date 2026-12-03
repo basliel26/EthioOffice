@@ -12,9 +12,11 @@ import {
   CheckCircle2,
   AlertCircle,
   Trash2,
+  UserCog,
+  MonitorSmartphone,
 } from 'lucide-react';
 import { authApi, departmentsApi, licensesApi } from '../../api/client';
-import type { UserProfile, DepartmentItem, CurrentLicenseInfo } from '../../api/types';
+import type { UserProfile, DepartmentItem, CurrentLicenseInfo, UserSessionItem } from '../../api/types';
 import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -26,7 +28,7 @@ const FIELD_CLASS =
   'w-full rounded-xl bg-slate-50/70 border border-slate-200/80 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-all focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100';
 
 type RoleFilter = 'ALL' | 'ADMIN' | 'MANAGER' | 'STAFF';
-type StatusFilter = 'ALL' | 'ACTIVE' | 'LOCKED';
+type StatusFilter = 'ALL' | 'ACTIVE' | 'INACTIVE' | 'LOCKED';
 
 const ROLE_OPTIONS: { value: 'STAFF' | 'MANAGER' | 'ADMIN'; label: string }[] = [
   { value: 'STAFF', label: 'Staff' },
@@ -80,6 +82,17 @@ export const AdminUsersPage: React.FC = () => {
   const [isSubmittingReset, setIsSubmittingReset] = useState(false);
   const [resetError, setResetError] = useState('');
 
+  // Edit User & Sessions Modal
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editFullName, setEditFullName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editIsActive, setEditIsActive] = useState(true);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [userSessions, setUserSessions] = useState<UserSessionItem[]>([]);
+  const [isLoadingUserSessions, setIsLoadingUserSessions] = useState(false);
+  const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
+
   const loadDirectoryData = useCallback(async () => {
     setIsLoading(true);
     try {
@@ -121,7 +134,8 @@ export const AdminUsersPage: React.FC = () => {
     const q = searchQuery.trim().toLowerCase();
     return users.filter((u) => {
       if (roleFilter !== 'ALL' && u.role !== roleFilter) return false;
-      if (statusFilter === 'ACTIVE' && u.is_locked) return false;
+      if (statusFilter === 'ACTIVE' && (!u.is_active || u.is_locked)) return false;
+      if (statusFilter === 'INACTIVE' && u.is_active) return false;
       if (statusFilter === 'LOCKED' && !u.is_locked) return false;
       if (!q) return true;
       const inDepts = u.departments?.some(
@@ -287,8 +301,65 @@ export const AdminUsersPage: React.FC = () => {
     }
   };
 
+  const openEditModal = async (target: UserProfile) => {
+    setSelectedUser(target);
+    setEditFullName(target.full_name || '');
+    setEditPhone(target.phone_number || '');
+    setEditIsActive(target.is_active);
+    setEditError('');
+    setUserSessions([]);
+    setShowEditModal(true);
+    setIsLoadingUserSessions(true);
+    try {
+      const list = await authApi.listUserSessions(target.id);
+      setUserSessions(list);
+    } catch {
+      setUserSessions([]);
+    } finally {
+      setIsLoadingUserSessions(false);
+    }
+  };
+
+  const handleSaveEmployeeEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedUser) return;
+    setEditError('');
+    setIsSavingEdit(true);
+    try {
+      const updated = await authApi.updateUser(selectedUser.id, {
+        full_name: editFullName.trim(),
+        phone_number: editPhone.trim(),
+        is_active: editIsActive,
+      });
+      setSelectedUser(updated);
+      setShowEditModal(false);
+      setBanner({ type: 'success', text: `Updated account details for ${updated.full_name}.` });
+      await loadDirectoryData();
+    } catch (err) {
+      setEditError(getApiErrorMessage(err, 'Failed to update employee details.'));
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const handleRevokeEmployeeSession = async (sessionId: string) => {
+    if (!selectedUser) return;
+    setRevokingSessionId(sessionId);
+    setEditError('');
+    try {
+      await authApi.revokeUserSession(selectedUser.id, sessionId);
+      setUserSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setBanner({ type: 'success', text: `Revoked session for ${selectedUser.full_name}.` });
+    } catch (err) {
+      setEditError(getApiErrorMessage(err, 'Failed to revoke session.'));
+    } finally {
+      setRevokingSessionId(null);
+    }
+  };
+
   const lockedCount = users.filter((u) => u.is_locked).length;
-  const activeCount = users.length - lockedCount;
+  const inactiveCount = users.filter((u) => !u.is_active).length;
+  const activeCount = users.filter((u) => u.is_active && !u.is_locked).length;
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -396,6 +467,7 @@ export const AdminUsersPage: React.FC = () => {
           >
             <option value="ALL">All Status ({users.length})</option>
             <option value="ACTIVE">Active ({activeCount})</option>
+            <option value="INACTIVE">Inactive ({inactiveCount})</option>
             <option value="LOCKED">Locked ({lockedCount})</option>
           </select>
         </div>
@@ -483,7 +555,12 @@ export const AdminUsersPage: React.FC = () => {
 
                       {/* Account Status */}
                       <td className="py-3.5 px-4">
-                        {u.is_locked ? (
+                        {!u.is_active ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1 text-[13px] font-medium text-amber-800">
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                            Inactive
+                          </span>
+                        ) : u.is_locked ? (
                           <span className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50/70 px-2.5 py-1 text-[13px] font-medium text-red-700">
                             <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
                             Locked
@@ -498,7 +575,16 @@ export const AdminUsersPage: React.FC = () => {
 
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            leftIcon={<UserCog className="w-3.5 h-3.5 text-slate-500" />}
+                            onClick={() => openEditModal(u)}
+                          >
+                            Edit
+                          </Button>
+
                           <Button
                             variant="ghost"
                             size="sm"
@@ -891,6 +977,116 @@ export const AdminUsersPage: React.FC = () => {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Edit Employee & Active Sessions Modal */}
+      <Modal
+        isOpen={showEditModal}
+        onClose={() => setShowEditModal(false)}
+        icon={<UserCog className="w-5 h-5" />}
+        title="Edit Employee & Sessions"
+        description={selectedUser ? `${selectedUser.full_name} (${selectedUser.email})` : ''}
+        maxWidth="lg"
+      >
+        <div className="space-y-5">
+          {editError && (
+            <div className="rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-sm text-red-800">
+              {editError}
+            </div>
+          )}
+
+          <form onSubmit={handleSaveEmployeeEdit} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Input
+                label="Full Name"
+                labelClassName={FIELD_LABEL_CLASS}
+                value={editFullName}
+                onChange={(e) => setEditFullName(e.target.value)}
+                required
+              />
+
+              <Input
+                label="Phone Number"
+                labelClassName={FIELD_LABEL_CLASS}
+                placeholder="+251 91 123 4567"
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+              />
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-slate-900">Account Active</div>
+                <p className="text-[13px] text-slate-500">
+                  Deactivating prevents login and revokes all active device sessions immediately.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                aria-label="Account active"
+                checked={editIsActive}
+                onChange={(e) => setEditIsActive(e.target.checked)}
+                disabled={currentUser?.id === selectedUser?.id || selectedUser?.role === 'SUPER_ADMIN'}
+                className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-blue-500 shrink-0"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button variant="primary" size="sm" type="submit" isLoading={isSavingEdit}>
+                Save Employee Details
+              </Button>
+            </div>
+          </form>
+
+          {/* Employee Active Sessions */}
+          <div className="pt-4 border-t border-slate-100 space-y-2.5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <MonitorSmartphone className="w-4 h-4 text-slate-600" />
+              <span>Active Sessions ({userSessions.length})</span>
+            </div>
+
+            {isLoadingUserSessions ? (
+              <p className="text-[13px] text-slate-500 py-3">Loading active sessions...</p>
+            ) : userSessions.length === 0 ? (
+              <p className="text-[13px] text-slate-500 rounded-xl border border-dashed border-slate-200 px-3.5 py-3">
+                No active refresh sessions recorded for this employee.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 overflow-hidden max-h-48 overflow-y-auto">
+                {userSessions.map((session) => (
+                  <div
+                    key={session.id}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-white"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-900 truncate">
+                        {session.user_agent || 'Web Client Session'}
+                      </p>
+                      <p className="text-[13px] text-slate-500">
+                        IP: {session.client_ip || 'Unknown'} · Active{' '}
+                        {new Date(session.last_active_at).toLocaleString()}
+                      </p>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleRevokeEmployeeSession(session.id)}
+                      isLoading={revokingSessionId === session.id}
+                    >
+                      Revoke
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex justify-end pt-2 border-t border-slate-100">
+            <Button variant="ghost" onClick={() => setShowEditModal(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

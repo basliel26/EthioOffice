@@ -8,11 +8,13 @@ from app.services.tenant_service import (
     TenantService,
     DepartmentConflictError,
     DepartmentNotFoundError,
+    DepartmentHierarchyError,
     CrossTenantAccessError,
 )
 from app.services.capability_service import FeatureNotLicensedError, LicenseReadOnlyLockdownError
 from app.schemas.tenant import (
     DepartmentCreate,
+    DepartmentUpdate,
     DepartmentResponse,
     DepartmentMemberResponse,
     DepartmentMemberAssignRequest,
@@ -66,6 +68,37 @@ def create_department(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except DepartmentConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+
+@router.patch("/{dept_id}", response_model=DepartmentResponse)
+def update_department(
+    dept_id: uuid.UUID,
+    payload: DepartmentUpdate,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    """
+    Update an organizational department's name, code, description, parent, or storage quota.
+    Requires ADMIN privileges.
+    """
+    try:
+        return TenantService.update_department(
+            db=db,
+            org_id=current_admin.organization_id,
+            dept_id=dept_id,
+            payload=payload,
+            actor=current_admin,
+        )
+    except LicenseReadOnlyLockdownError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": "LICENSE_LOCKDOWN_READ_ONLY", "message": str(e)})
+    except FeatureNotLicensedError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except DepartmentNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except DepartmentConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except DepartmentHierarchyError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get("/{dept_id}/members", response_model=List[DepartmentMemberResponse])

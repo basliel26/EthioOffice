@@ -41,6 +41,12 @@ class UpdateUserRoleRequest(BaseModel):
     role: str = Field(..., description="ADMIN, MANAGER, or STAFF")
 
 
+class AdminUserUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(None, min_length=2, max_length=150)
+    phone_number: Optional[str] = Field(None, max_length=50)
+    is_active: Optional[bool] = None
+
+
 class DualTokenResponse(BaseModel):
     access_token: str
     refresh_token: str
