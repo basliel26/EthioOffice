@@ -37,6 +37,10 @@ class CreateUserRequest(BaseModel):
     role: Optional[str] = "STAFF"
 
 
+class UpdateUserRoleRequest(BaseModel):
+    role: str = Field(..., description="ADMIN, MANAGER, or STAFF")
+
+
 class DualTokenResponse(BaseModel):
     access_token: str
     refresh_token: str

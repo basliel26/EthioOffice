@@ -188,20 +188,10 @@ export const DrivePage: React.FC<DrivePageProps> = ({ viewMode = 'PERSONAL' }) =
 
   // Details Inspector State & Selected Item
   const [selectedItem, setSelectedItem] = useState<FileItem | null>(null);
-  const [isDetailsOpen, setIsDetailsOpen] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('ethiooffice_details_panel_open') === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [isDetailsOpen, setIsDetailsOpen] = useState<boolean>(false);
 
   const handleToggleDetails = () => {
-    setIsDetailsOpen((prev) => {
-      const next = !prev;
-      localStorage.setItem('ethiooffice_details_panel_open', next ? 'true' : 'false');
-      return next;
-    });
+    setIsDetailsOpen((prev) => !prev);
   };
 
   const handleItemUpdated = (updatedItem: FileItem) => {
@@ -1590,10 +1580,7 @@ export const DrivePage: React.FC<DrivePageProps> = ({ viewMode = 'PERSONAL' }) =
           currentFolder={breadcrumbs[breadcrumbs.length - 1]}
           driveType={viewMode === 'COMPANY' ? 'COMPANY' : 'PERSONAL'}
           isOpen={isDetailsOpen}
-          onClose={() => {
-            setIsDetailsOpen(false);
-            localStorage.setItem('ethiooffice_details_panel_open', 'false');
-          }}
+          onClose={() => setIsDetailsOpen(false)}
           onItemUpdated={handleItemUpdated}
           onNavigateFolder={handleOpenFolder}
           onOpenEditor={(f) => navigate(`/editor/${f.id}`)}

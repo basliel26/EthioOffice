@@ -21,6 +21,7 @@ from app.schemas.iam import (
     PasswordChangeRequest, 
     SessionResponse,
     CreateUserRequest,
+    UpdateUserRoleRequest,
 )
 from app.schemas.auth import (
     UserResponse,
@@ -246,6 +247,48 @@ def change_password(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except PasswordValidationError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+
+
+@router.get("/users", response_model=List[UserResponse])
+def list_organization_users(
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    """
+    List all employees belonging to the admin's organization.
+    """
+    users = IAMService.list_users(db, current_admin.organization_id)
+    return [build_user_response(u) for u in users]
+
+
+@router.patch("/users/{user_id}/role", response_model=UserResponse)
+def update_user_role(
+    user_id: uuid.UUID,
+    payload: UpdateUserRoleRequest,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    """
+    Update an employee's organizational role (STAFF, MANAGER, ADMIN).
+    """
+    normalized_role = payload.role.strip().upper()
+    if normalized_role not in UserRole.__members__:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid role '{payload.role}'. Expected STAFF, MANAGER, or ADMIN.",
+        )
+
+    try:
+        updated = IAMService.update_user_role(
+            db=db,
+            org_id=current_admin.organization_id,
+            user_id=user_id,
+            new_role=UserRole[normalized_role],
+            actor=current_admin,
+        )
+        return build_user_response(updated)
+    except AuthenticationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)

@@ -70,7 +70,7 @@ export const AdminAuditPage: React.FC = () => {
   const [openFilterMenu, setOpenFilterMenu] = useState<'target' | 'severity' | 'more' | null>(null);
   const filterBarRef = useRef<HTMLDivElement>(null);
   const [selectedEvent, setSelectedEvent] = useState<AuditLogItem | null>(null);
-  const [isInspectorOpen, setIsInspectorOpen] = useState(true);
+  const [isInspectorOpen, setIsInspectorOpen] = useState(false);
 
   // Dashboard, Verification, Health & Actions catalog
   const [verification, setVerification] = useState<AuditLedgerVerification | null>(null);
@@ -658,10 +658,7 @@ export const AdminAuditPage: React.FC = () => {
                     return (
                       <div
                         key={log.id}
-                        onClick={() => {
-                          setSelectedEvent(log);
-                          setIsInspectorOpen(true);
-                        }}
+                        onClick={() => setSelectedEvent(log)}
                         className={`group flex flex-col md:grid md:grid-cols-12 md:items-center gap-2 md:gap-3 p-3 sm:px-4 rounded-xl border transition-all cursor-pointer ${
                           isSelected
                             ? 'bg-blue-50/50 border-blue-500 ring-1 ring-blue-500/30'

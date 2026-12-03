@@ -13,11 +13,97 @@ export interface OrganizationSummary {
   tin_number?: string;
   logo_url?: string;
   theme_color: string;
+  allowed_ip_ranges?: string;
   license_tier?: string;
   license_status?: string;
   days_remaining?: number;
   is_grace_period?: boolean;
   license_warning?: string;
+}
+
+export interface OrganizationDetail {
+  id: string;
+  name: string;
+  slug: string;
+  tin_number?: string;
+  logo_url?: string;
+  theme_color: string;
+  status: string;
+  max_users: number;
+  storage_limit_bytes: number;
+  used_storage_bytes: number;
+  allowed_ip_ranges?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrganizationUpdatePayload {
+  name?: string;
+  tin_number?: string;
+  logo_url?: string;
+  theme_color?: string;
+  status?: string;
+  allowed_ip_ranges?: string;
+}
+
+export interface CreateEmployeePayload {
+  email: string;
+  password: string;
+  full_name: string;
+  role?: 'STAFF' | 'MANAGER' | 'ADMIN';
+}
+
+export interface UserSessionItem {
+  id: string;
+  client_ip?: string;
+  user_agent?: string;
+  last_active_at: string;
+  created_at: string;
+  is_current: boolean;
+}
+
+export interface CurrentLicenseInfo {
+  organization_id: string;
+  organization_name: string;
+  organization_slug: string;
+  tier: string;
+  license_key_masked: string;
+  status: string;
+  is_usable: boolean;
+  max_users: number;
+  active_users: number;
+  available_seats: number;
+  storage_limit_gb: number;
+  used_storage_gb: number;
+  storage_usage_percent: number;
+  issued_at: string;
+  expires_at: string;
+  days_remaining: number;
+  grace_period_days: number;
+  grace_days_remaining: number;
+  warning?: string;
+  machine_fingerprint?: string;
+  capabilities: string[];
+}
+
+export interface LicenseHistoryItem {
+  id: string;
+  license_key_masked: string;
+  tier: string;
+  max_users: number;
+  storage_limit_gb: number;
+  activated_at: string;
+  expires_at: string;
+  activated_by_email?: string;
+  machine_fingerprint?: string;
+}
+
+export interface DepartmentCreatePayload {
+  name: string;
+  code: string;
+  description?: string;
+  parent_id?: string;
+  storage_quota_gb?: number;
 }
 
 export interface DepartmentSummary {
@@ -308,6 +394,10 @@ export interface DepartmentItem {
   storage_quota_bytes?: number;
   used_storage_bytes: number;
   storage_quota_gb?: number;
+  used_storage_gb?: number;
+  percent_used?: number;
+  leads?: string[];
+  created_at?: string;
 }
 
 export interface DepartmentMemberItem {

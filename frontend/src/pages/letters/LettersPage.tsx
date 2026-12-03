@@ -100,13 +100,7 @@ export const LettersPage: React.FC<LettersPageProps> = ({ defaultDirection = 'AL
   const [inspectedLetter, setInspectedLetter] = useState<LetterDetail | null>(null);
   const [isLoadingInspector, setIsLoadingInspector] = useState(false);
   const [modalLetter, setModalLetter] = useState<LetterDetail | null>(null);
-  const [isDetailsOpen, setIsDetailsOpen] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('ethiooffice_letters_details_open') !== 'false';
-    } catch {
-      return true;
-    }
-  });
+  const [isDetailsOpen, setIsDetailsOpen] = useState<boolean>(false);
 
   // Form & Dialog States
   const [showFormModal, setShowFormModal] = useState(false);
@@ -309,11 +303,7 @@ export const LettersPage: React.FC<LettersPageProps> = ({ defaultDirection = 'AL
   };
 
   const handleToggleDetails = () => {
-    setIsDetailsOpen((prev) => {
-      const next = !prev;
-      localStorage.setItem('ethiooffice_letters_details_open', next ? 'true' : 'false');
-      return next;
-    });
+    setIsDetailsOpen((prev) => !prev);
   };
 
   const handleResetFilters = () => {
@@ -971,10 +961,7 @@ export const LettersPage: React.FC<LettersPageProps> = ({ defaultDirection = 'AL
           isOpen={isDetailsOpen}
           isLoadingDetail={isLoadingInspector}
           isActionLoading={isActionLoading}
-          onClose={() => {
-            setIsDetailsOpen(false);
-            localStorage.setItem('ethiooffice_letters_details_open', 'false');
-          }}
+          onClose={() => setIsDetailsOpen(false)}
           onQuickFilter={(filterType) => {
             setPageOffset(0);
             if (filterType === 'ALL') {

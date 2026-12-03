@@ -41,6 +41,13 @@ import type {
   SearchStatsResponse,
   ReindexResponse,
   UnifiedSearchResponse,
+  OrganizationDetail,
+  OrganizationUpdatePayload,
+  CreateEmployeePayload,
+  UserSessionItem,
+  CurrentLicenseInfo,
+  LicenseHistoryItem,
+  DepartmentCreatePayload,
 } from './types';
 
 export const api = axios.create({
@@ -108,6 +115,26 @@ export const authApi = {
   },
   listUsers: async (): Promise<UserProfile[]> => {
     const res = await api.get<UserProfile[]>('/auth/users');
+    return res.data;
+  },
+  createUser: async (payload: CreateEmployeePayload): Promise<UserProfile> => {
+    const res = await api.post<UserProfile>('/auth/users', payload);
+    return res.data;
+  },
+  updateUserRole: async (userId: string, role: string): Promise<UserProfile> => {
+    const res = await api.patch<UserProfile>(`/auth/users/${userId}/role`, { role });
+    return res.data;
+  },
+  listSessions: async (): Promise<UserSessionItem[]> => {
+    const res = await api.get<UserSessionItem[]>('/auth/sessions');
+    return res.data;
+  },
+  revokeSession: async (sessionId: string): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>(`/auth/sessions/${sessionId}/revoke`);
+    return res.data;
+  },
+  logoutAll: async (): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>('/auth/logout-all');
     return res.data;
   },
   lockUser: async (userId: string, data?: { lock_duration_hours?: number; reason?: string }): Promise<{ message: string }> => {
@@ -827,15 +854,56 @@ export const systemApi = {
 };
 
 // -------------------------------------------------------------
-// 13. Organizational Departments API
+// 13. Organizational Departments, Organization & Licensing APIs
 // -------------------------------------------------------------
 export const departmentsApi = {
   list: async (): Promise<DepartmentItem[]> => {
     const res = await api.get<DepartmentItem[]>('/departments');
     return res.data;
   },
+  create: async (payload: DepartmentCreatePayload): Promise<DepartmentItem> => {
+    const res = await api.post<DepartmentItem>('/departments', payload);
+    return res.data;
+  },
   listMembers: async (departmentId: string): Promise<DepartmentMemberItem[]> => {
     const res = await api.get<DepartmentMemberItem[]>(`/departments/${departmentId}/members`);
+    return res.data;
+  },
+  assignMember: async (
+    departmentId: string,
+    payload: { user_id: string; is_lead: boolean }
+  ): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>(`/departments/${departmentId}/members`, payload);
+    return res.data;
+  },
+  removeMember: async (departmentId: string, userId: string): Promise<{ message: string }> => {
+    const res = await api.delete<{ message: string }>(`/departments/${departmentId}/members/${userId}`);
+    return res.data;
+  },
+};
+
+export const organizationsApi = {
+  getProfile: async (): Promise<OrganizationDetail> => {
+    const res = await api.get<OrganizationDetail>('/organizations/profile');
+    return res.data;
+  },
+  updateProfile: async (payload: OrganizationUpdatePayload): Promise<OrganizationDetail> => {
+    const res = await api.patch<OrganizationDetail>('/organizations/profile', payload);
+    return res.data;
+  },
+};
+
+export const licensesApi = {
+  getCurrent: async (): Promise<CurrentLicenseInfo> => {
+    const res = await api.get<CurrentLicenseInfo>('/licenses/current');
+    return res.data;
+  },
+  activate: async (license_key: string): Promise<CurrentLicenseInfo> => {
+    const res = await api.post<CurrentLicenseInfo>('/licenses/activate', { license_key });
+    return res.data;
+  },
+  getHistory: async (): Promise<LicenseHistoryItem[]> => {
+    const res = await api.get<LicenseHistoryItem[]>('/licenses/history');
     return res.data;
   },
 };

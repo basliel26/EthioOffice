@@ -4,10 +4,11 @@ import secrets
 import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Tuple, Optional, List
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from app.core.config import settings
 from app.core.security import verify_password, get_password_hash, create_access_token
 from app.models.user import User, UserRole
+from app.models.department import UserDepartment
 from app.models.user_session import UserSession
 from app.models.audit import AuditLog, AuditAction
 
@@ -634,4 +635,70 @@ class IAMService:
         db.add(audit)
         db.commit()
         return True
+
+    @classmethod
+    def list_users(cls, db: Session, org_id: uuid.UUID) -> List[User]:
+        """
+        List all users belonging to an organization, ordered alphabetically.
+        """
+        return (
+            db.query(User)
+            .options(
+                joinedload(User.organization),
+                joinedload(User.departments).joinedload(UserDepartment.department),
+            )
+            .filter(User.organization_id == org_id)
+            .order_by(User.full_name.asc())
+            .all()
+        )
+
+    @classmethod
+    def update_user_role(
+        cls,
+        db: Session,
+        org_id: uuid.UUID,
+        user_id: uuid.UUID,
+        new_role: UserRole,
+        actor: User,
+    ) -> User:
+        """
+        Update an employee's organizational role (STAFF, MANAGER, ADMIN).
+        """
+        if not (actor.is_admin or actor.is_superuser):
+            raise AuthenticationError("Admin privileges required")
+
+        user = db.query(User).filter(User.id == user_id, User.organization_id == org_id).first()
+        if not user:
+            raise AuthenticationError("User not found")
+
+        if user.id == actor.id and new_role != user.role:
+            raise AuthenticationError("Cannot change your own role")
+
+        if user.is_superuser and not actor.is_superuser:
+            raise AuthenticationError("Cannot modify a Super Admin")
+
+        if new_role == UserRole.SUPER_ADMIN and not actor.is_superuser:
+            raise AuthenticationError("Cannot assign Super Admin role")
+
+        old_role = user.role.value if hasattr(user.role, "value") else str(user.role)
+        user.role = new_role
+
+        audit = AuditLog(
+            organization_id=org_id,
+            user_id=actor.id,
+            action=AuditAction.USER_UPDATE,
+            target_type="USER",
+            target_id=user.id,
+            target_name=user.full_name,
+            details={
+                "action": "USER_ROLE_UPDATED",
+                "target_email": user.email,
+                "old_role": old_role,
+                "new_role": new_role.value,
+            },
+        )
+        db.add(audit)
+        db.commit()
+        db.refresh(user)
+        return user
 

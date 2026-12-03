@@ -1,125 +1,1060 @@
-import React, { useState, useEffect } from 'react';
-import { HardDrive } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Building2,
+  HardDrive,
+  KeyRound,
+  Layers,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Users2,
+  CheckCircle2,
+  AlertCircle,
+  GlobeLock,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
+import {
+  authApi,
+  departmentsApi,
+  filesApi,
+  licensesApi,
+  organizationsApi,
+} from '../../api/client';
+import type {
+  CurrentLicenseInfo,
+  DepartmentItem,
+  DepartmentMemberItem,
+  LicenseHistoryItem,
+  OrganizationDetail,
+  StorageAnalytics,
+  UserProfile,
+} from '../../api/types';
 import { useAuth } from '../../context/AuthContext';
-import { filesApi } from '../../api/client';
-import type { StorageAnalytics } from '../../api/types';
-import { Badge } from '../../components/ui/Badge';
+import { Button } from '../../components/ui/Button';
+import { Input } from '../../components/ui/Input';
+import { Modal } from '../../components/ui/Modal';
+import { getApiErrorMessage } from '../../utils/error';
+
+type OrgTab = 'overview' | 'departments' | 'licensing';
+
+const FIELD_LABEL_CLASS = 'block text-sm font-medium text-slate-700 mb-1.5';
+const FIELD_CLASS =
+  'w-full rounded-xl bg-slate-50/70 border border-slate-200/80 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-all focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100';
+
+function formatGbFromBytes(bytes: number): string {
+  return (bytes / 1024 / 1024 / 1024).toFixed(2);
+}
+
+function formatDate(dateStr?: string): string {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  return Number.isNaN(d.getTime())
+    ? dateStr
+    : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
 
 export const AdminOrganizationPage: React.FC = () => {
-  const { user } = useAuth();
-  const [analytics, setAnalytics] = useState<StorageAnalytics | null>(null);
+  const { updateUser } = useAuth();
+  const [activeTab, setActiveTab] = useState<OrgTab>('overview');
+  const [isLoading, setIsLoading] = useState(false);
+  const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  useEffect(() => {
-    async function load() {
-      try {
-        const data = await filesApi.getAnalytics();
-        setAnalytics(data);
-      } catch {
-        // ignore
+  // Core data
+  const [orgDetail, setOrgDetail] = useState<OrganizationDetail | null>(null);
+  const [analytics, setAnalytics] = useState<StorageAnalytics | null>(null);
+  const [departments, setDepartments] = useState<DepartmentItem[]>([]);
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [licenseInfo, setLicenseInfo] = useState<CurrentLicenseInfo | null>(null);
+  const [licenseHistory, setLicenseHistory] = useState<LicenseHistoryItem[]>([]);
+
+  // Organization Profile Form
+  const [orgName, setOrgName] = useState('');
+  const [tinNumber, setTinNumber] = useState('');
+  const [themeColor, setThemeColor] = useState('#0f172a');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [allowedIpRanges, setAllowedIpRanges] = useState('');
+  const [isSavingOrg, setIsSavingOrg] = useState(false);
+
+  // Create Department Modal
+  const [showCreateDeptModal, setShowCreateDeptModal] = useState(false);
+  const [deptName, setDeptName] = useState('');
+  const [deptCode, setDeptCode] = useState('');
+  const [deptDesc, setDeptDesc] = useState('');
+  const [deptParentId, setDeptParentId] = useState('');
+  const [deptQuotaGb, setDeptQuotaGb] = useState('');
+  const [isCreatingDept, setIsCreatingDept] = useState(false);
+  const [createDeptError, setCreateDeptError] = useState('');
+
+  // Department Members Modal
+  const [inspectDept, setInspectDept] = useState<DepartmentItem | null>(null);
+  const [deptMembers, setDeptMembers] = useState<DepartmentMemberItem[]>([]);
+  const [isLoadingMembers, setIsLoadingMembers] = useState(false);
+  const [addMemberUserId, setAddMemberUserId] = useState('');
+  const [addMemberIsLead, setAddMemberIsLead] = useState(false);
+  const [isUpdatingMember, setIsUpdatingMember] = useState(false);
+  const [memberError, setMemberError] = useState('');
+
+  // Activate License Modal
+  const [showLicenseModal, setShowLicenseModal] = useState(false);
+  const [licenseKeyInput, setLicenseKeyInput] = useState('');
+  const [isActivatingLicense, setIsActivatingLicense] = useState(false);
+  const [licenseError, setLicenseError] = useState('');
+
+  const syncOrgForm = (detail: OrganizationDetail) => {
+    setOrgName(detail.name || '');
+    setTinNumber(detail.tin_number || '');
+    setThemeColor(detail.theme_color || '#0f172a');
+    setLogoUrl(detail.logo_url || '');
+    setAllowedIpRanges(detail.allowed_ip_ranges || '');
+  };
+
+  const loadAll = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const [orgRes, analyticsRes, deptsRes, licRes, histRes, usersRes] = await Promise.allSettled([
+        organizationsApi.getProfile(),
+        filesApi.getAnalytics(),
+        departmentsApi.list(),
+        licensesApi.getCurrent(),
+        licensesApi.getHistory(),
+        authApi.listUsers(),
+      ]);
+
+      if (orgRes.status === 'fulfilled') {
+        setOrgDetail(orgRes.value);
+        syncOrgForm(orgRes.value);
+      } else {
+        setBanner({ type: 'error', text: getApiErrorMessage(orgRes.reason, 'Failed to load organization profile.') });
       }
+      if (analyticsRes.status === 'fulfilled') setAnalytics(analyticsRes.value);
+      if (deptsRes.status === 'fulfilled') setDepartments(deptsRes.value);
+      if (licRes.status === 'fulfilled') setLicenseInfo(licRes.value);
+      if (histRes.status === 'fulfilled') setLicenseHistory(histRes.value);
+      if (usersRes.status === 'fulfilled') setUsers(usersRes.value);
+    } finally {
+      setIsLoading(false);
     }
-    load();
   }, []);
 
-  const org = user?.organization;
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(async () => {
+      if (!cancelled) {
+        await loadAll();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadAll]);
+
+  const handleSaveOrgProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBanner(null);
+
+    const trimmedTin = tinNumber.trim();
+    if (trimmedTin && !/^\d{10}$/.test(trimmedTin)) {
+      setBanner({ type: 'error', text: 'Tax Identification Number (TIN) must be exactly 10 numeric digits.' });
+      return;
+    }
+
+    const trimmedColor = themeColor.trim();
+    if (trimmedColor && !/^#[0-9a-fA-F]{6}$/.test(trimmedColor)) {
+      setBanner({ type: 'error', text: 'Theme accent color must be a 6-digit hex code (e.g. #059669).' });
+      return;
+    }
+
+    setIsSavingOrg(true);
+    try {
+      const updated = await organizationsApi.updateProfile({
+        name: orgName.trim(),
+        tin_number: trimmedTin || undefined,
+        theme_color: trimmedColor || undefined,
+        logo_url: logoUrl.trim() || undefined,
+        allowed_ip_ranges: allowedIpRanges.trim(),
+      });
+      setOrgDetail(updated);
+      syncOrgForm(updated);
+      try {
+        const refreshedUser = await authApi.getMe();
+        updateUser(refreshedUser);
+      } catch {
+        // non-critical
+      }
+      setBanner({ type: 'success', text: 'Organization profile and security policy updated.' });
+    } catch (err) {
+      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to save organization profile.') });
+    } finally {
+      setIsSavingOrg(false);
+    }
+  };
+
+  const handleCreateDepartment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateDeptError('');
+    setIsCreatingDept(true);
+    try {
+      const quotaNum = deptQuotaGb.trim() ? Number(deptQuotaGb) : undefined;
+      if (quotaNum !== undefined && (Number.isNaN(quotaNum) || quotaNum < 1)) {
+        setCreateDeptError('Storage quota must be at least 1 GB.');
+        setIsCreatingDept(false);
+        return;
+      }
+
+      const created = await departmentsApi.create({
+        name: deptName.trim(),
+        code: deptCode.trim().toUpperCase(),
+        description: deptDesc.trim() || undefined,
+        parent_id: deptParentId || undefined,
+        storage_quota_gb: quotaNum,
+      });
+
+      setShowCreateDeptModal(false);
+      setDeptName('');
+      setDeptCode('');
+      setDeptDesc('');
+      setDeptParentId('');
+      setDeptQuotaGb('');
+      setBanner({ type: 'success', text: `Created department "${created.name}" (${created.code}).` });
+      await loadAll();
+    } catch (err) {
+      setCreateDeptError(getApiErrorMessage(err, 'Unable to create department.'));
+    } finally {
+      setIsCreatingDept(false);
+    }
+  };
+
+  const openDepartmentMembers = async (dept: DepartmentItem) => {
+    setInspectDept(dept);
+    setMemberError('');
+    setAddMemberUserId(users[0]?.id || '');
+    setAddMemberIsLead(false);
+    setIsLoadingMembers(true);
+    try {
+      const list = await departmentsApi.listMembers(dept.id);
+      setDeptMembers(list);
+    } catch (err) {
+      setMemberError(getApiErrorMessage(err, 'Failed to load department members.'));
+      setDeptMembers([]);
+    } finally {
+      setIsLoadingMembers(false);
+    }
+  };
+
+  const handleAssignDeptMember = async () => {
+    if (!inspectDept || !addMemberUserId) return;
+    setMemberError('');
+    setIsUpdatingMember(true);
+    try {
+      await departmentsApi.assignMember(inspectDept.id, {
+        user_id: addMemberUserId,
+        is_lead: addMemberIsLead,
+      });
+      const updatedMembers = await departmentsApi.listMembers(inspectDept.id);
+      setDeptMembers(updatedMembers);
+      await loadAll();
+    } catch (err) {
+      setMemberError(getApiErrorMessage(err, 'Failed to assign member.'));
+    } finally {
+      setIsUpdatingMember(false);
+    }
+  };
+
+  const handleRemoveDeptMember = async (userId: string) => {
+    if (!inspectDept) return;
+    setMemberError('');
+    setIsUpdatingMember(true);
+    try {
+      await departmentsApi.removeMember(inspectDept.id, userId);
+      const updatedMembers = await departmentsApi.listMembers(inspectDept.id);
+      setDeptMembers(updatedMembers);
+      await loadAll();
+    } catch (err) {
+      setMemberError(getApiErrorMessage(err, 'Failed to remove member from department.'));
+    } finally {
+      setIsUpdatingMember(false);
+    }
+  };
+
+  const handleActivateLicense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLicenseError('');
+    setIsActivatingLicense(true);
+    try {
+      const activated = await licensesApi.activate(licenseKeyInput.trim());
+      setLicenseInfo(activated);
+      setShowLicenseModal(false);
+      setLicenseKeyInput('');
+      setBanner({
+        type: 'success',
+        text: `Activated ${activated.tier} license (${activated.max_users} seats, ${activated.storage_limit_gb} GB).`,
+      });
+      try {
+        const refreshedUser = await authApi.getMe();
+        updateUser(refreshedUser);
+      } catch {
+        // non-critical
+      }
+      await loadAll();
+    } catch (err) {
+      setLicenseError(getApiErrorMessage(err, 'Invalid or incompatible license key.'));
+    } finally {
+      setIsActivatingLicense(false);
+    }
+  };
+
+  const licenseDotColor =
+    licenseInfo?.status === 'VALID'
+      ? 'bg-emerald-500'
+      : licenseInfo?.status === 'IN_GRACE_PERIOD'
+        ? 'bg-amber-500'
+        : 'bg-red-500';
 
   return (
-    <div className="space-y-6 select-none font-sans">
+    <div className="space-y-6 animate-fade-in">
       {/* Header */}
-      <div className="pb-4 border-b border-zinc-100">
-        <h1 className="text-lg font-semibold text-zinc-900 tracking-tight">
-          ድርጅት እና የፍቃድ አስተዳደር (Organization & License)
-        </h1>
-        <p className="text-xs text-zinc-500 mt-0.5">
-          የድርጅቱ መረጃ፣ የፍቃድ ሁኔታ (License Status) እና የማከማቻ ቦታ አጠቃቀም
-        </p>
-      </div>
-
-      {/* Corporate Profile Card */}
-      <div className="bg-white rounded-2xl p-6 border border-zinc-200/60 shadow-xs space-y-4">
-        <div className="flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-zinc-900 text-white flex items-center justify-center font-bold text-base shadow-xs">
-            {org?.name?.slice(0, 2).toUpperCase() || 'EO'}
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-900">{org?.name}</h3>
-            <p className="text-xs text-zinc-400">መለያ ቁጥር (Slug): @{org?.slug}</p>
-          </div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200/70">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Organization & Licensing</h1>
+          <p className="text-[13px] text-slate-500 mt-1">
+            Configure organization profile, IP restrictions, department hierarchy, storage quota, and enterprise license keys.
+          </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-zinc-100 text-xs">
-          <div>
-            <span className="text-zinc-400 block text-[10px] uppercase">የግብር ከፋይ ቁጥር (TIN)</span>
-            <span className="font-medium text-zinc-900 mt-0.5 block">{org?.tin_number || 'አልተመዘገበም'}</span>
-          </div>
-          <div>
-            <span className="text-zinc-400 block text-[10px] uppercase">የፍቃድ ደረጃ (License Tier)</span>
-            <span className="font-semibold text-zinc-900 mt-0.5 block">
-              <Badge variant="default">{org?.license_tier || 'ENTERPRISE'}</Badge>
-            </span>
-          </div>
-          <div>
-            <span className="text-zinc-400 block text-[10px] uppercase">የፍቃድ ሁኔታ (Status)</span>
-            <span className="font-medium text-emerald-700 mt-0.5 block">
-              <Badge variant="success" dot>ንቁ (Active)</Badge>
-            </span>
-          </div>
-          <div>
-            <span className="text-zinc-400 block text-[10px] uppercase">የቀሩ ቀናት (Days Remaining)</span>
-            <span className="font-medium text-zinc-900 mt-0.5 block">{org?.days_remaining ?? 'ያልተገደበ'} ቀናት</span>
-          </div>
+        <div className="flex items-center gap-2.5">
+          {licenseInfo && (
+            <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px] font-medium text-slate-700">
+              <span className={`w-2 h-2 rounded-full ${licenseDotColor}`} />
+              <span>
+                {licenseInfo.tier} · {licenseInfo.status}
+              </span>
+            </div>
+          )}
+
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />}
+            onClick={loadAll}
+            disabled={isLoading}
+          >
+            Refresh
+          </Button>
         </div>
       </div>
 
-      {/* Storage Analytics Card */}
-      {analytics && (
-        <div className="bg-white rounded-2xl p-6 border border-zinc-200/60 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <HardDrive className="w-4 h-4 text-zinc-500" />
-              <h3 className="text-xs font-semibold text-zinc-900">የማከማቻ ቦታ አጠቃቀም (Storage Quota)</h3>
+      {/* Status Banner */}
+      {banner && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+            banner.type === 'success'
+              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+              : 'border-red-200 bg-red-50/70 text-red-800'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {banner.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            )}
+            <span>{banner.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBanner(null)}
+            className="text-[13px] font-medium opacity-70 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Navigation Tabs */}
+      <div className="inline-flex items-center rounded-xl bg-slate-100 p-1">
+        {(
+          [
+            { id: 'overview', label: 'Profile & Storage', icon: Building2 },
+            { id: 'departments', label: `Departments (${departments.length})`, icon: Layers },
+            { id: 'licensing', label: 'License & Entitlements', icon: KeyRound },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-all ${
+                active
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* TAB 1: Profile & Storage */}
+      {activeTab === 'overview' && (
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+          {/* Organization Profile Form */}
+          <div className="xl:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-5">
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100">
+              <div className="flex items-center gap-3.5">
+                <div
+                  className="w-12 h-12 rounded-2xl text-white flex items-center justify-center font-bold text-base shrink-0"
+                  style={{ backgroundColor: themeColor || '#0f172a' }}
+                >
+                  {orgDetail?.name?.slice(0, 2).toUpperCase() || 'EO'}
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    {orgDetail?.name || 'Organization Profile'}
+                  </h2>
+                  <p className="text-[13px] text-slate-500 mt-0.5">
+                    @{orgDetail?.slug || 'tenant'} · Status: {orgDetail?.status || 'ACTIVE'}
+                  </p>
+                </div>
+              </div>
+
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[13px] font-medium text-slate-700">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                {orgDetail?.status || 'ACTIVE'}
+              </span>
             </div>
-            <span className="text-xs font-semibold text-zinc-900">
-              {Math.round(analytics.total_used_bytes / (1024 * 1024))} MB / {Math.round(analytics.storage_limit_bytes / (1024 * 1024 * 1024))} GB ({analytics.percentage_used}%)
-            </span>
+
+            <form onSubmit={handleSaveOrgProfile} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Input
+                  label="Organization Name"
+                  labelClassName={FIELD_LABEL_CLASS}
+                  value={orgName}
+                  onChange={(e) => setOrgName(e.target.value)}
+                  required
+                />
+
+                <Input
+                  label="Ethiopian TIN (10 digits)"
+                  labelClassName={FIELD_LABEL_CLASS}
+                  placeholder="0012345678"
+                  value={tinNumber}
+                  onChange={(e) => setTinNumber(e.target.value)}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className={FIELD_LABEL_CLASS}>Brand Accent Color</label>
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      type="color"
+                      aria-label="Pick brand accent color"
+                      value={/^#[0-9a-fA-F]{6}$/.test(themeColor) ? themeColor : '#0f172a'}
+                      onChange={(e) => setThemeColor(e.target.value)}
+                      className="w-10 h-10 rounded-xl border border-slate-200 bg-white p-1 cursor-pointer shrink-0"
+                    />
+                    <input
+                      type="text"
+                      value={themeColor}
+                      onChange={(e) => setThemeColor(e.target.value)}
+                      placeholder="#059669"
+                      className={FIELD_CLASS}
+                    />
+                  </div>
+                </div>
+
+                <Input
+                  label="Corporate Logo URL (Optional)"
+                  labelClassName={FIELD_LABEL_CLASS}
+                  placeholder="https://intranet.org.et/logo.png"
+                  value={logoUrl}
+                  onChange={(e) => setLogoUrl(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label className={FIELD_LABEL_CLASS}>
+                  Allowed Corporate IP / CIDR Ranges (Optional)
+                </label>
+                <div className="relative">
+                  <GlobeLock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <input
+                    type="text"
+                    value={allowedIpRanges}
+                    onChange={(e) => setAllowedIpRanges(e.target.value)}
+                    placeholder="e.g. 10.0.0.0/8, 192.168.1.0/24 (leave blank to allow any IP)"
+                    className={`${FIELD_CLASS} pl-9`}
+                  />
+                </div>
+                <p className="text-[13px] text-slate-500 mt-1.5">
+                  Restricts employee authentication requests to approved corporate networks or VPN gateways.
+                </p>
+              </div>
+
+              <div className="flex justify-end pt-3 border-t border-slate-100">
+                <Button variant="primary" type="submit" isLoading={isSavingOrg}>
+                  Save Organization Settings
+                </Button>
+              </div>
+            </form>
           </div>
 
-          {/* Minimal progress bar */}
-          <div className="w-full bg-zinc-100 rounded-full h-2 overflow-hidden">
-            <div
-              className="bg-zinc-900 h-2 rounded-full transition-all duration-300"
-              style={{ width: `${Math.min(100, analytics.percentage_used)}%` }}
-            />
-          </div>
+          {/* Storage Quota Card */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200/80 flex items-center justify-center text-slate-700">
+                  <HardDrive className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Storage Quota</h3>
+                  <p className="text-[13px] text-slate-500">Organization usage & allocation</p>
+                </div>
+              </div>
+            </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 text-xs">
-            <div className="p-3 bg-zinc-50 rounded-xl">
-              <span className="text-zinc-400 block text-[10px]">የግል ድራይቭ</span>
-              <span className="font-semibold text-zinc-900 block mt-0.5">
-                {Math.round(analytics.personal_drive_bytes / (1024 * 1024))} MB
-              </span>
-            </div>
-            <div className="p-3 bg-zinc-50 rounded-xl">
-              <span className="text-zinc-400 block text-[10px]">የድርጅት ድራይቭ</span>
-              <span className="font-semibold text-zinc-900 block mt-0.5">
-                {Math.round(analytics.company_drive_bytes / (1024 * 1024))} MB
-              </span>
-            </div>
-            <div className="p-3 bg-zinc-50 rounded-xl">
-              <span className="text-zinc-400 block text-[10px]">ሪሳይክል ቢን</span>
-              <span className="font-semibold text-zinc-900 block mt-0.5">
-                {Math.round(analytics.trash_bytes / (1024 * 1024))} MB
-              </span>
-            </div>
-            <div className="p-3 bg-zinc-50 rounded-xl">
-              <span className="text-zinc-400 block text-[10px]">ጠቅላላ ፋይሎች</span>
-              <span className="font-semibold text-zinc-900 block mt-0.5">
-                {analytics.total_files} ፋይሎች ({analytics.total_folders} ፎልደሮች)
-              </span>
-            </div>
+            {analytics ? (
+              <div className="space-y-4">
+                <div>
+                  <div className="flex items-baseline justify-between text-sm mb-2">
+                    <span className="font-medium text-slate-700">Total Consumed</span>
+                    <span className="font-semibold text-slate-900">
+                      {formatGbFromBytes(analytics.total_used_bytes)} GB / {formatGbFromBytes(analytics.storage_limit_bytes)} GB
+                    </span>
+                  </div>
+                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        analytics.percentage_used > 90
+                          ? 'bg-red-600'
+                          : analytics.percentage_used > 75
+                            ? 'bg-amber-500'
+                            : 'bg-slate-900'
+                      }`}
+                      style={{ width: `${Math.min(analytics.percentage_used, 100)}%` }}
+                    />
+                  </div>
+                  <p className="text-[13px] text-slate-500 mt-1.5">
+                    {analytics.percentage_used.toFixed(1)}% of licensed storage utilized
+                  </p>
+                </div>
+
+                <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/70 bg-slate-50/50">
+                  <div className="flex items-center justify-between px-3.5 py-2.5 text-sm">
+                    <span className="text-slate-600">Company Drive</span>
+                    <span className="font-medium text-slate-900">
+                      {formatGbFromBytes(analytics.company_drive_bytes)} GB
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3.5 py-2.5 text-sm">
+                    <span className="text-slate-600">Personal Drives</span>
+                    <span className="font-medium text-slate-900">
+                      {formatGbFromBytes(analytics.personal_drive_bytes)} GB
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3.5 py-2.5 text-sm">
+                    <span className="text-slate-600">Trash Bin</span>
+                    <span className="font-medium text-slate-900">
+                      {formatGbFromBytes(analytics.trash_bytes)} GB
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3.5 py-2.5 text-sm">
+                    <span className="text-slate-600">Indexed Objects</span>
+                    <span className="font-medium text-slate-900">
+                      {analytics.total_files} files · {analytics.total_folders} folders
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500 py-8 text-center">Storage analytics unavailable.</p>
+            )}
           </div>
         </div>
       )}
+
+      {/* TAB 2: Departments */}
+      {activeTab === 'departments' && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Department Structure</h2>
+              <p className="text-[13px] text-slate-500 mt-0.5">
+                Organize teams, letter routing targets, department leads, and storage quotas.
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<Plus className="w-4 h-4" />}
+              onClick={() => {
+                setCreateDeptError('');
+                setShowCreateDeptModal(true);
+              }}
+            >
+              New Department
+            </Button>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+            {departments.length === 0 ? (
+              <div className="py-16 text-center space-y-2.5">
+                <Layers className="w-9 h-9 text-slate-300 mx-auto" />
+                <p className="text-sm font-semibold text-slate-900">No departments created yet</p>
+                <p className="text-[13px] text-slate-500">
+                  Create your first department to enable structured letter routing and shared drives.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200/80 bg-slate-50/60">
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Department</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Code</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Leads</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Members</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Storage Quota</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {departments.map((dept) => (
+                      <tr key={dept.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3.5 px-4">
+                          <div className="font-semibold text-sm text-slate-900">{dept.name}</div>
+                          {dept.description && (
+                            <div className="text-[13px] text-slate-500 line-clamp-1">{dept.description}</div>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[13px] font-semibold text-slate-700">
+                            {dept.code}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-[13px] text-slate-700">
+                          {dept.leads && dept.leads.length > 0 ? (
+                            dept.leads.join(', ')
+                          ) : (
+                            <span className="text-slate-400">No lead assigned</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-sm text-slate-700">
+                          {dept.member_count} {dept.member_count === 1 ? 'member' : 'members'}
+                        </td>
+                        <td className="py-3.5 px-4 text-[13px] text-slate-700">
+                          {dept.storage_quota_gb
+                            ? `${(dept.used_storage_gb ?? 0).toFixed(2)} / ${dept.storage_quota_gb} GB`
+                            : 'Organization Shared Pool'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            leftIcon={<Users2 className="w-3.5 h-3.5 text-slate-500" />}
+                            onClick={() => openDepartmentMembers(dept)}
+                          >
+                            Manage Members
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Licensing */}
+      {activeTab === 'licensing' && (
+        <div className="space-y-6">
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200/80 flex items-center justify-center text-slate-700">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    {licenseInfo ? `${licenseInfo.tier} License` : 'License Status'}
+                  </h2>
+                  <p className="text-[13px] text-slate-500">
+                    {licenseInfo?.license_key_masked || 'Cryptographic offline entitlement summary'}
+                  </p>
+                </div>
+              </div>
+
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={<KeyRound className="w-4 h-4" />}
+                onClick={() => {
+                  setLicenseError('');
+                  setLicenseKeyInput('');
+                  setShowLicenseModal(true);
+                }}
+              >
+                Activate License Key
+              </Button>
+            </div>
+
+            {licenseInfo?.warning && (
+              <div className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-900">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>{licenseInfo.warning}</span>
+              </div>
+            )}
+
+            {licenseInfo ? (
+              <div className="space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4">
+                    <div className="text-[13px] font-medium text-slate-500">License Status</div>
+                    <div className="mt-1.5 flex items-center gap-2 text-base font-bold text-slate-900">
+                      <span className={`w-2 h-2 rounded-full ${licenseDotColor}`} />
+                      {licenseInfo.status}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4">
+                    <div className="text-[13px] font-medium text-slate-500">Employee Seats</div>
+                    <div className="mt-1.5 text-base font-bold text-slate-900">
+                      {licenseInfo.active_users} / {licenseInfo.max_users}
+                    </div>
+                    <div className="text-[13px] text-slate-500 mt-0.5">
+                      {licenseInfo.available_seats} seats available
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4">
+                    <div className="text-[13px] font-medium text-slate-500">Storage Allowance</div>
+                    <div className="mt-1.5 text-base font-bold text-slate-900">
+                      {licenseInfo.used_storage_gb.toFixed(2)} / {licenseInfo.storage_limit_gb} GB
+                    </div>
+                    <div className="text-[13px] text-slate-500 mt-0.5">
+                      {licenseInfo.storage_usage_percent.toFixed(1)}% utilized
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4">
+                    <div className="text-[13px] font-medium text-slate-500">Expiration</div>
+                    <div className="mt-1.5 text-base font-bold text-slate-900">
+                      {formatDate(licenseInfo.expires_at)}
+                    </div>
+                    <div className="text-[13px] text-slate-500 mt-0.5">
+                      {licenseInfo.days_remaining > 0
+                        ? `${licenseInfo.days_remaining} days remaining`
+                        : `${licenseInfo.grace_days_remaining} grace days remaining`}
+                    </div>
+                  </div>
+                </div>
+
+                {licenseInfo.capabilities.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-sm font-semibold text-slate-900">Enabled Capabilities</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {licenseInfo.capabilities.map((cap) => (
+                        <span
+                          key={cap}
+                          className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[13px] font-medium text-slate-700"
+                        >
+                          {cap}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500 py-8 text-center">No active license record found.</p>
+            )}
+          </div>
+
+          {/* License Activation History */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100">
+              <h3 className="text-base font-bold text-slate-900">Activation History</h3>
+              <p className="text-[13px] text-slate-500 mt-0.5">
+                Audit trail of offline license keys applied to this organization.
+              </p>
+            </div>
+            {licenseHistory.length === 0 ? (
+              <div className="py-12 text-center text-sm text-slate-500">
+                No previous license activation records.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200/80 bg-slate-50/60">
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Tier</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Key</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Quotas</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Activated</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Expires</th>
+                      <th className="py-3 px-4 text-[13px] font-semibold text-slate-600">Activated By</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {licenseHistory.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3 px-4 text-sm font-semibold text-slate-900">{item.tier}</td>
+                        <td className="py-3 px-4 text-[13px] font-mono text-slate-600">
+                          {item.license_key_masked}
+                        </td>
+                        <td className="py-3 px-4 text-[13px] text-slate-700">
+                          {item.max_users} seats · {item.storage_limit_gb} GB
+                        </td>
+                        <td className="py-3 px-4 text-[13px] text-slate-600">
+                          {formatDate(item.activated_at)}
+                        </td>
+                        <td className="py-3 px-4 text-[13px] text-slate-600">
+                          {formatDate(item.expires_at)}
+                        </td>
+                        <td className="py-3 px-4 text-[13px] text-slate-600">
+                          {item.activated_by_email || 'System'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Create Department Modal */}
+      <Modal
+        isOpen={showCreateDeptModal}
+        onClose={() => setShowCreateDeptModal(false)}
+        icon={<Layers className="w-5 h-5" />}
+        title="Create Department"
+        description="Add a new organizational unit for letter routing and team access."
+      >
+        <form onSubmit={handleCreateDepartment} className="space-y-4">
+          {createDeptError && (
+            <div className="rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-sm text-red-800">
+              {createDeptError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="sm:col-span-2">
+              <Input
+                label="Department Name"
+                labelClassName={FIELD_LABEL_CLASS}
+                placeholder="e.g. Finance & Procurement"
+                value={deptName}
+                onChange={(e) => setDeptName(e.target.value)}
+                required
+                autoFocus
+              />
+            </div>
+
+            <Input
+              label="Code"
+              labelClassName={FIELD_LABEL_CLASS}
+              placeholder="e.g. FIN"
+              value={deptCode}
+              onChange={(e) => setDeptCode(e.target.value.toUpperCase())}
+              required
+            />
+          </div>
+
+          <Input
+            label="Description (Optional)"
+            labelClassName={FIELD_LABEL_CLASS}
+            placeholder="Responsibilities and routing scope..."
+            value={deptDesc}
+            onChange={(e) => setDeptDesc(e.target.value)}
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className={FIELD_LABEL_CLASS}>Parent Department (Optional)</label>
+              <select
+                value={deptParentId}
+                onChange={(e) => setDeptParentId(e.target.value)}
+                className={FIELD_CLASS}
+              >
+                <option value="">Top-level department</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} ({d.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <Input
+              label="Storage Quota GB (Optional)"
+              labelClassName={FIELD_LABEL_CLASS}
+              type="number"
+              min="1"
+              step="1"
+              placeholder="Unlimited"
+              value={deptQuotaGb}
+              onChange={(e) => setDeptQuotaGb(e.target.value)}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <Button variant="ghost" type="button" onClick={() => setShowCreateDeptModal(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" isLoading={isCreatingDept}>
+              Create Department
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Department Members Modal */}
+      <Modal
+        isOpen={Boolean(inspectDept)}
+        onClose={() => setInspectDept(null)}
+        icon={<Users2 className="w-5 h-5" />}
+        title={inspectDept ? `${inspectDept.name} (${inspectDept.code})` : 'Department Members'}
+        description="Inspect team roster, designate department leads, or assign employees."
+        maxWidth="lg"
+      >
+        <div className="space-y-5">
+          {memberError && (
+            <div className="rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-sm text-red-800">
+              {memberError}
+            </div>
+          )}
+
+          {isLoadingMembers ? (
+            <div className="py-8 text-center text-sm text-slate-500">Loading department members...</div>
+          ) : deptMembers.length === 0 ? (
+            <p className="text-[13px] text-slate-500 rounded-xl border border-dashed border-slate-200 px-3.5 py-4 text-center">
+              No employees are currently assigned to this department.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 overflow-hidden max-h-64 overflow-y-auto">
+              {deptMembers.map((m) => (
+                <div key={m.user_id} className="flex items-center justify-between px-3.5 py-2.5 bg-white">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900">{m.full_name}</span>
+                      {m.is_lead && (
+                        <span className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[12px] font-medium text-blue-700">
+                          Lead
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[13px] text-slate-500">{m.email}</p>
+                  </div>
+
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    leftIcon={<Trash2 className="w-3.5 h-3.5 text-slate-500" />}
+                    onClick={() => handleRemoveDeptMember(m.user_id)}
+                    disabled={isUpdatingMember}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {users.length > 0 && (
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 space-y-3">
+              <h4 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-slate-600" />
+                Assign or Update Member
+              </h4>
+              <select
+                value={addMemberUserId}
+                onChange={(e) => setAddMemberUserId(e.target.value)}
+                className={FIELD_CLASS}
+              >
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.full_name} ({u.email})
+                  </option>
+                ))}
+              </select>
+
+              <label className="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={addMemberIsLead}
+                  onChange={(e) => setAddMemberIsLead(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-blue-500"
+                />
+                <span>Assign as Department Lead</span>
+              </label>
+
+              <div className="flex justify-end">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleAssignDeptMember}
+                  isLoading={isUpdatingMember}
+                  disabled={!addMemberUserId}
+                >
+                  Save Member
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end pt-2 border-t border-slate-100">
+            <Button variant="ghost" onClick={() => setInspectDept(null)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Activate License Key Modal */}
+      <Modal
+        isOpen={showLicenseModal}
+        onClose={() => setShowLicenseModal(false)}
+        icon={<KeyRound className="w-5 h-5" />}
+        title="Activate Offline License Key"
+        description="Paste your cryptographically signed EthioOffice enterprise license key."
+      >
+        <form onSubmit={handleActivateLicense} className="space-y-4">
+          {licenseError && (
+            <div className="rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-sm text-red-800">
+              {licenseError}
+            </div>
+          )}
+
+          <div>
+            <label className={FIELD_LABEL_CLASS}>Signed License Key</label>
+            <textarea
+              rows={4}
+              value={licenseKeyInput}
+              onChange={(e) => setLicenseKeyInput(e.target.value)}
+              placeholder="Paste full signed token string..."
+              required
+              autoFocus
+              className={`${FIELD_CLASS} font-mono`}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <Button variant="ghost" type="button" onClick={() => setShowLicenseModal(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" isLoading={isActivatingLicense}>
+              Activate License
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };
