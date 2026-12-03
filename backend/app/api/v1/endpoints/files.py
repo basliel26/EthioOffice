@@ -8,7 +8,7 @@ import os
 import uuid
 import urllib.parse
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -383,9 +383,17 @@ def get_file(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
 
 
+def _extract_request_telemetry(request: Request):
+    forwarded = request.headers.get("x-forwarded-for")
+    client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else None)
+    user_agent = request.headers.get("user-agent")
+    return client_ip, (user_agent[:255] if user_agent else None)
+
+
 @router.get("/{file_id}/download")
 def download_file(
     file_id: uuid.UUID,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -405,7 +413,8 @@ def download_file(
         if not os.path.exists(full_path):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Physical file payload missing on disk")
 
-        # Audit log download
+        # Audit log download with client IP & User-Agent telemetry
+        client_ip, user_agent = _extract_request_telemetry(request)
         audit = AuditLog(
             organization_id=current_user.organization_id,
             user_id=current_user.id,
@@ -413,6 +422,8 @@ def download_file(
             target_type="FILE",
             target_id=file_item.id,
             target_name=file_item.name,
+            ip_address=client_ip,
+            user_agent=user_agent,
             details={"version": version.version_number, "size_bytes": version.size_bytes}
         )
         db.add(audit)
@@ -659,6 +670,7 @@ def list_versions(
 def download_historical_version(
     file_id: uuid.UUID,
     version_number: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -686,7 +698,8 @@ def download_historical_version(
             "Accept-Ranges": "bytes",
         }
 
-        # Audit log download
+        # Audit log download with client IP & User-Agent telemetry
+        client_ip, user_agent = _extract_request_telemetry(request)
         audit = AuditLog(
             organization_id=current_user.organization_id,
             user_id=current_user.id,
@@ -694,6 +707,8 @@ def download_historical_version(
             target_type="FILE",
             target_id=file_item.id,
             target_name=file_item.name,
+            ip_address=client_ip,
+            user_agent=user_agent,
             details={"version": version.version_number, "size_bytes": version.size_bytes}
         )
         db.add(audit)

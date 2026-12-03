@@ -304,12 +304,25 @@ class AuditService:
 
         if search:
             s_clean = search.strip()
-            query = query.filter(
-                or_(
-                    AuditLog.target_name.ilike(f"%{s_clean}%"),
-                    AuditLog.ip_address.ilike(f"%{s_clean}%"),
+            matching_user_ids = [
+                u[0]
+                for u in db.query(User.id)
+                .filter(
+                    User.organization_id == org_id,
+                    or_(
+                        User.full_name.ilike(f"%{s_clean}%"),
+                        User.email.ilike(f"%{s_clean}%"),
+                    ),
                 )
-            )
+                .all()
+            ]
+            search_clauses = [
+                AuditLog.target_name.ilike(f"%{s_clean}%"),
+                AuditLog.ip_address.ilike(f"%{s_clean}%"),
+            ]
+            if matching_user_ids:
+                search_clauses.append(AuditLog.user_id.in_(matching_user_ids))
+            query = query.filter(or_(*search_clauses))
 
         total = query.count()
         logs = query.order_by(desc(AuditLog.created_at), desc(AuditLog.id)).offset(offset).limit(limit).all()
@@ -441,6 +454,10 @@ class AuditService:
         actor: User,
         action: Optional[str] = None,
         target_type: Optional[str] = None,
+        severity: Optional[str] = None,
+        status: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        search: Optional[str] = None,
         date_from_gc: Optional[date] = None,
         date_to_gc: Optional[date] = None,
         ethiopian_year: Optional[int] = None,
@@ -454,6 +471,10 @@ class AuditService:
             org_id=org_id,
             action=action,
             target_type=target_type,
+            severity=severity,
+            status=status,
+            ip_address=ip_address,
+            search=search,
             date_from_gc=date_from_gc,
             date_to_gc=date_to_gc,
             ethiopian_year=ethiopian_year,
@@ -565,6 +586,10 @@ class AuditService:
         actor: User,
         action: Optional[str] = None,
         target_type: Optional[str] = None,
+        severity: Optional[str] = None,
+        status: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        search: Optional[str] = None,
         date_from_gc: Optional[date] = None,
         date_to_gc: Optional[date] = None,
         ethiopian_year: Optional[int] = None,
@@ -578,6 +603,10 @@ class AuditService:
             org_id=org_id,
             action=action,
             target_type=target_type,
+            severity=severity,
+            status=status,
+            ip_address=ip_address,
+            search=search,
             date_from_gc=date_from_gc,
             date_to_gc=date_to_gc,
             ethiopian_year=ethiopian_year,
@@ -773,6 +802,51 @@ class AuditService:
         )
 
     @classmethod
+    def _get_process_memory_mb(cls) -> float:
+        try:
+            if sys.platform == "win32":
+                import ctypes
+                from ctypes import wintypes
+
+                class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                    _fields_ = [
+                        ("cb", wintypes.DWORD),
+                        ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t),
+                        ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t),
+                        ("PeakPagefileUsage", ctypes.c_size_t),
+                    ]
+
+                counters = PROCESS_MEMORY_COUNTERS()
+                counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.GetCurrentProcess.restype = wintypes.HANDLE
+                k32.K32GetProcessMemoryInfo.argtypes = [
+                    wintypes.HANDLE,
+                    ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+                    wintypes.DWORD,
+                ]
+                k32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+                if k32.K32GetProcessMemoryInfo(
+                    k32.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+                ):
+                    return round(counters.WorkingSetSize / (1024 * 1024), 1)
+            elif os.path.exists("/proc/self/status"):
+                with open("/proc/self/status", "r", encoding="utf-8") as fh:
+                    for line in fh:
+                        if line.startswith("VmRSS:"):
+                            kb = int(line.split()[1])
+                            return round(kb / 1024, 1)
+        except Exception:
+            pass
+        return 0.0
+
+    @classmethod
     def get_system_health(cls, db: Session) -> SystemHealthResponse:
         """Evaluates database pool health, physical disk capacity, memory usage, and uptime."""
         uptime = round(time.time() - START_TIME, 2)
@@ -817,7 +891,7 @@ class AuditService:
             disk_used_gb=used_gb,
             disk_free_gb=free_gb,
             disk_usage_percent=pct,
-            memory_process_mb=0.0,
+            memory_process_mb=cls._get_process_memory_mb(),
             cpu_count=os.cpu_count() or 1,
             version=settings.PROJECT_VERSION if hasattr(settings, "PROJECT_VERSION") else "0.1.0",
         )

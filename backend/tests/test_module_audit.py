@@ -490,3 +490,71 @@ def test_audit_actions_catalog():
     assert letter_act is not None
     assert letter_act["name_amharic"] == "ደብዳቤ መመዝገብ"
     assert letter_act["category"] == "LETTER"
+
+
+def test_audit_actor_search_filtered_export_and_memory():
+    """Verifies actor name search in logs, filtered exports recording EXPORT audit events, and memory probe."""
+    ctx = create_audit_tenant_and_users("aud-adv")
+    admin_h = ctx["admin_headers"]
+
+    # Actor name search finds Audit Admin events
+    r_search = client.get("/api/v1/audit/logs?search=Audit%20Admin", headers=admin_h)
+    assert r_search.status_code == 200
+    assert r_search.json()["total"] >= 1
+
+    # Filtered CSV export + verify EXPORT audit log recorded
+    r_csv = client.get("/api/v1/audit/export/csv?severity=INFO&search=Audit", headers=admin_h)
+    assert r_csv.status_code == 200
+    r_exp = client.get("/api/v1/audit/logs?action=EXPORT", headers=admin_h)
+    assert r_exp.status_code == 200
+    assert r_exp.json()["total"] >= 1
+
+    # Memory probe & intact hash chain after export
+    r_hlth = client.get("/api/v1/audit/system/health", headers=admin_h)
+    assert r_hlth.status_code == 200
+    assert r_hlth.json()["memory_process_mb"] > 0
+    assert client.get("/api/v1/audit/integrity/verify", headers=admin_h).json()["is_valid"] is True
+
+
+def test_real_failed_logins_trigger_audit_and_brute_force_anomaly():
+    """Verifies real HTTP failed login attempts log FAILED status, IP/UA telemetry, and trigger brute-force anomaly."""
+    ctx = create_audit_tenant_and_users("aud-bf-live")
+    admin_h = ctx["admin_headers"]
+    staff_email = f"staff@{ctx['slug']}.et"
+
+    # Perform 5 real failed login HTTP calls with X-Forwarded-For and User-Agent
+    attack_headers = {
+        "X-Forwarded-For": "203.0.113.77",
+        "User-Agent": "AuditSecurityProbe/1.0",
+    }
+    for idx in range(5):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": staff_email, "password": "WrongPassword!"},
+            headers=attack_headers,
+        )
+        assert resp.status_code == (423 if idx == 4 else 401)
+
+    # Check failed logs recorded with real IP and User-Agent
+    r_failed = client.get("/api/v1/audit/logs?status=FAILED", headers=admin_h)
+    assert r_failed.status_code == 200
+    failed_items = r_failed.json()["items"]
+    assert len(failed_items) >= 5
+    assert any(
+        item["ip_address"] == "203.0.113.77"
+        and item["user_agent"] == "AuditSecurityProbe/1.0"
+        for item in failed_items
+    )
+
+    # Dashboard summary must reflect failed_events >= 5 and BRUTE_FORCE anomaly
+    r_sum = client.get("/api/v1/audit/dashboard/summary", headers=admin_h)
+    assert r_sum.status_code == 200
+    summary = r_sum.json()
+    assert summary["failed_events"] >= 5
+    assert any(
+        a["type"] == "BRUTE_FORCE" and a["ip_address"] == "203.0.113.77"
+        for a in summary["recent_anomalies"]
+    )
+
+    # Chain remains 100% cryptographically valid
+    assert client.get("/api/v1/audit/integrity/verify", headers=admin_h).json()["is_valid"] is True

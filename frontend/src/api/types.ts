@@ -320,27 +320,90 @@ export interface DepartmentMemberItem {
 
 export interface AuditLogItem {
   id: number;
-  action: string;
-  target_type: string;
-  target_id?: string;
-  target_name?: string;
+  organization_id?: string;
   user_id?: string;
   user_name?: string;
-  client_ip?: string;
+  user_email?: string;
+  action: string;
+  action_amharic: string;
+  target_type: string;
+  target_id?: string;
+  target_name: string;
   details?: Record<string, unknown>;
+  ip_address?: string;
+  user_agent?: string;
+  severity: 'INFO' | 'WARNING' | 'CRITICAL' | string;
+  status: 'SUCCESS' | 'FAILED' | 'DENIED' | string;
+  prev_hash?: string;
+  entry_hash?: string;
   created_at: string;
   ec_created_at?: string;
-  entry_hash?: string;
-  prev_hash?: string;
+}
+
+export interface AuditLogQueryResponse {
+  total: number;
+  items: AuditLogItem[];
+  limit: number;
+  offset: number;
 }
 
 export interface AuditLedgerVerification {
   is_valid: boolean;
-  total_records: number;
-  verified_records: number;
+  organization_id: string;
+  total_records_checked: number;
   genesis_hash?: string;
   latest_hash?: string;
-  discrepancy_details?: string;
+  compromised_row_id?: number;
+  error_message?: string;
+  verified_at: string;
+}
+
+export interface AuditAnomalyItem {
+  type: string;
+  severity: string;
+  description: string;
+  actor_id?: string;
+  actor_name?: string;
+  ip_address?: string;
+  count: number;
+  timestamp: string;
+  ec_timestamp?: string;
+}
+
+export interface AuditDashboardSummary {
+  total_events: number;
+  today_events: number;
+  critical_events: number;
+  failed_events: number;
+  action_category_breakdown: Record<string, number>;
+  top_active_users: Array<{
+    user_id: string;
+    name: string;
+    email: string;
+    action_count: number;
+  }>;
+  recent_anomalies: AuditAnomalyItem[];
+}
+
+export interface SystemHealthResponse {
+  status: 'HEALTHY' | 'DEGRADED' | string;
+  uptime_seconds: number;
+  database_connected: boolean;
+  database_pool_size: number;
+  database_checked_out: number;
+  disk_total_gb: number;
+  disk_used_gb: number;
+  disk_free_gb: number;
+  disk_usage_percent: number;
+  memory_process_mb: number;
+  cpu_count: number;
+  version: string;
+}
+
+export interface AuditActionItem {
+  action: string;
+  name_amharic: string;
+  category: string;
 }
 
 export interface StorageAnalytics {

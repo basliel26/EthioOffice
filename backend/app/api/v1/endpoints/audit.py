@@ -1,12 +1,13 @@
 import uuid
 from datetime import date, datetime, timezone
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query, status, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.api.deps import get_current_user
+from app.models.audit import AuditAction
 from app.models.user import User, UserRole
 from app.schemas.audit import (
     AuditLogQueryResponse,
@@ -91,8 +92,13 @@ def verify_audit_ledger_integrity(
 
 @router.get("/export/excel")
 def export_audit_excel(
+    request: Request,
     action: Optional[str] = Query(None),
     target_type: Optional[str] = Query(None),
+    severity: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    ip_address: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
     date_from: Optional[date] = Query(None),
     date_to: Optional[date] = Query(None),
     ethiopian_year: Optional[int] = Query(None),
@@ -110,10 +116,30 @@ def export_audit_excel(
         actor=current_user,
         action=action,
         target_type=target_type,
+        severity=severity,
+        status=status,
+        ip_address=ip_address,
+        search=search,
         date_from_gc=date_from,
         date_to_gc=date_to,
         ethiopian_year=ethiopian_year,
     )
+
+    try:
+        AuditService.record_event(
+            db=db,
+            org_id=current_user.organization_id,
+            action=AuditAction.EXPORT,
+            target_type="ORGANIZATION",
+            target_name="Audit Ledger Excel Export",
+            target_id=current_user.organization_id,
+            user_id=current_user.id,
+            details={"format": "XLSX", "action_filter": action, "target_type_filter": target_type},
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+    except Exception:
+        pass
 
     filename = f"audit_report_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.xlsx"
     return StreamingResponse(
@@ -125,8 +151,13 @@ def export_audit_excel(
 
 @router.get("/export/csv")
 def export_audit_csv(
+    request: Request,
     action: Optional[str] = Query(None),
     target_type: Optional[str] = Query(None),
+    severity: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    ip_address: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
     date_from: Optional[date] = Query(None),
     date_to: Optional[date] = Query(None),
     ethiopian_year: Optional[int] = Query(None),
@@ -144,10 +175,30 @@ def export_audit_csv(
         actor=current_user,
         action=action,
         target_type=target_type,
+        severity=severity,
+        status=status,
+        ip_address=ip_address,
+        search=search,
         date_from_gc=date_from,
         date_to_gc=date_to,
         ethiopian_year=ethiopian_year,
     )
+
+    try:
+        AuditService.record_event(
+            db=db,
+            org_id=current_user.organization_id,
+            action=AuditAction.EXPORT,
+            target_type="ORGANIZATION",
+            target_name="Audit Ledger CSV Export",
+            target_id=current_user.organization_id,
+            user_id=current_user.id,
+            details={"format": "CSV", "action_filter": action, "target_type_filter": target_type},
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+    except Exception:
+        pass
 
     filename = f"audit_report_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
     return Response(

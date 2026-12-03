@@ -20,8 +20,11 @@ import type {
   LetterPagedResponse,
   DepartmentItem,
   DepartmentMemberItem,
-  AuditLogItem,
+  AuditLogQueryResponse,
   AuditLedgerVerification,
+  AuditDashboardSummary,
+  SystemHealthResponse,
+  AuditActionItem,
   StorageAnalytics,
   EuroOfficeConfigResponse,
   ActiveCoAuthorsResponse,
@@ -613,18 +616,83 @@ export const searchApi = {
 // -------------------------------------------------------------
 // 8. Audit & Compliance API
 // -------------------------------------------------------------
+export interface AuditQueryParams {
+  action?: string;
+  target_type?: string;
+  user_id?: string;
+  severity?: string;
+  status?: string;
+  ip_address?: string;
+  date_from?: string;
+  date_to?: string;
+  ethiopian_year?: number;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+function buildAuditQuery(params?: AuditQueryParams): URLSearchParams {
+  const query = new URLSearchParams();
+  if (params?.action) query.append('action', params.action);
+  if (params?.target_type) query.append('target_type', params.target_type);
+  if (params?.user_id) query.append('user_id', params.user_id);
+  if (params?.severity) query.append('severity', params.severity);
+  if (params?.status) query.append('status', params.status);
+  if (params?.ip_address) query.append('ip_address', params.ip_address);
+  if (params?.date_from) query.append('date_from', params.date_from);
+  if (params?.date_to) query.append('date_to', params.date_to);
+  if (params?.ethiopian_year) query.append('ethiopian_year', String(params.ethiopian_year));
+  if (params?.search) query.append('search', params.search);
+  if (params?.limit !== undefined) query.append('limit', String(params.limit));
+  if (params?.offset !== undefined) query.append('offset', String(params.offset));
+  return query;
+}
+
+async function downloadAuditExport(endpoint: string, fallbackName: string, params?: AuditQueryParams): Promise<void> {
+  const query = buildAuditQuery(params);
+  const qs = query.toString();
+  const res = await api.get(qs ? `${endpoint}?${qs}` : endpoint, { responseType: 'blob' });
+  const disp = (res.headers?.['content-disposition'] as string | undefined) || '';
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || fallbackName;
+  const url = window.URL.createObjectURL(new Blob([res.data]));
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+}
+
 export const auditApi = {
-  listLogs: async (params?: { action?: string; limit?: number; skip?: number }): Promise<AuditLogItem[]> => {
-    const query = new URLSearchParams();
-    if (params?.action) query.append('action', params.action);
-    if (params?.limit) query.append('limit', String(params.limit));
-    if (params?.skip) query.append('skip', String(params.skip));
-    const res = await api.get<AuditLogItem[]>(`/audit/logs?${query.toString()}`);
+  listLogs: async (params?: AuditQueryParams): Promise<AuditLogQueryResponse> => {
+    const query = buildAuditQuery(params);
+    const qs = query.toString();
+    const res = await api.get<AuditLogQueryResponse>(qs ? `/audit/logs?${qs}` : '/audit/logs');
     return res.data;
   },
   verifyLedger: async (): Promise<AuditLedgerVerification> => {
-    const res = await api.get<AuditLedgerVerification>('/audit/verify');
+    const res = await api.get<AuditLedgerVerification>('/audit/integrity/verify');
     return res.data;
+  },
+  getSummary: async (): Promise<AuditDashboardSummary> => {
+    const res = await api.get<AuditDashboardSummary>('/audit/dashboard/summary');
+    return res.data;
+  },
+  getSystemHealth: async (): Promise<SystemHealthResponse> => {
+    const res = await api.get<SystemHealthResponse>('/audit/system/health');
+    return res.data;
+  },
+  getActions: async (): Promise<AuditActionItem[]> => {
+    const res = await api.get<AuditActionItem[]>('/audit/actions');
+    return res.data;
+  },
+  exportExcel: async (params?: Omit<AuditQueryParams, 'limit' | 'offset'>): Promise<void> => {
+    await downloadAuditExport('/audit/export/excel', 'EthioOffice_Audit_Report.xlsx', params);
+  },
+  exportCsv: async (params?: Omit<AuditQueryParams, 'limit' | 'offset'>): Promise<void> => {
+    await downloadAuditExport('/audit/export/csv', 'EthioOffice_Audit_Report.csv', params);
   },
 };
 

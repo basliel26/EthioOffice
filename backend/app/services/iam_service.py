@@ -54,6 +54,33 @@ class IAMService:
     def _hash_token(token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _record_auth_audit(
+        db: Session,
+        user: User,
+        action: AuditAction,
+        client_ip: Optional[str],
+        user_agent: Optional[str],
+        severity: str,
+        status: str,
+        details: Optional[dict] = None,
+    ) -> None:
+        db.add(
+            AuditLog(
+                organization_id=user.organization_id,
+                user_id=user.id,
+                action=action,
+                target_type="USER",
+                target_id=user.id,
+                target_name=user.full_name,
+                ip_address=client_ip,
+                user_agent=user_agent[:255] if user_agent else None,
+                severity=severity,
+                status=status,
+                details=details,
+            )
+        )
+
     @classmethod
     def authenticate(
         cls,
@@ -76,6 +103,17 @@ class IAMService:
             locked_dt = user.locked_until if user.locked_until.tzinfo else user.locked_until.replace(tzinfo=timezone.utc)
             remaining_secs = max(1, int((locked_dt - now).total_seconds()))
             remaining_mins = max(1, (remaining_secs + 59) // 60)
+            cls._record_auth_audit(
+                db=db,
+                user=user,
+                action=AuditAction.LOGIN,
+                client_ip=client_ip,
+                user_agent=user_agent,
+                severity="WARNING",
+                status="DENIED",
+                details={"reason": "Account temporarily locked"},
+            )
+            db.commit()
             raise AccountLockedError(
                 f"ተደጋጋሚ የተሳሳተ ሙከራ በማድረጉ ይህ አካውንት ለ{remaining_mins} ደቂቃዎች ታግዷል "
                 f"(Account temporarily locked due to 5 consecutive failed login attempts. Try again in {remaining_mins} minutes or contact your administrator)"
@@ -90,23 +128,38 @@ class IAMService:
                 user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
                 if user.failed_login_attempts >= 5:
                     user.locked_until = datetime.now(timezone.utc) + timedelta(minutes=15)
-                    audit = AuditLog(
-                        organization_id=user.organization_id,
-                        user_id=user.id,
+                    cls._record_auth_audit(
+                        db=db,
+                        user=user,
                         action=AuditAction.LOGIN,
-                        target_type="USER",
-                        target_id=user.id,
-                        target_name=user.full_name,
-                        ip_address=client_ip,
-                        details={"action": "ACCOUNT_LOCKED_BRUTE_FORCE", "failed_attempts": user.failed_login_attempts}
+                        client_ip=client_ip,
+                        user_agent=user_agent,
+                        severity="CRITICAL",
+                        status="FAILED",
+                        details={
+                            "action": "ACCOUNT_LOCKED_BRUTE_FORCE",
+                            "failed_attempts": user.failed_login_attempts,
+                        },
                     )
-                    db.add(audit)
                     db.commit()
                     raise AccountLockedError(
                         "የይለፍ ቃል 5 ጊዜ ተሳስቷል፤ አካውንቱ ለ15 ደቂቃዎች ታግዷል (Account locked for 15 minutes due to 5 consecutive failed login attempts)"
                     )
                 else:
                     attempts_left = 5 - user.failed_login_attempts
+                    cls._record_auth_audit(
+                        db=db,
+                        user=user,
+                        action=AuditAction.LOGIN,
+                        client_ip=client_ip,
+                        user_agent=user_agent,
+                        severity="WARNING",
+                        status="FAILED",
+                        details={
+                            "reason": "Invalid credentials",
+                            "failed_attempts": user.failed_login_attempts,
+                        },
+                    )
                     db.commit()
                     raise AuthenticationError(
                         f"የተሳሳተ ኢሜይል ወይም የይለፍ ቃል ({attempts_left} ሙከራዎች ቀርተዋል) "
@@ -115,6 +168,17 @@ class IAMService:
             raise AuthenticationError("የተሳሳተ ኢሜይል ወይም የይለፍ ቃል (Incorrect email or password)")
 
         if not user.is_active:
+            cls._record_auth_audit(
+                db=db,
+                user=user,
+                action=AuditAction.LOGIN,
+                client_ip=client_ip,
+                user_agent=user_agent,
+                severity="WARNING",
+                status="DENIED",
+                details={"reason": "Account deactivated"},
+            )
+            db.commit()
             raise AuthenticationError("ይህ የተጠቃሚ አካውንት ተዘግቷል (User account is deactivated)")
 
         # Enterprise Security: Corporate IP / CIDR Subnet Whitelist
@@ -134,10 +198,32 @@ class IAMService:
                     ip_obj = ipaddress.ip_address(ip_to_check)
                     is_ip_allowed = any(ip_obj in subnet for subnet in allowed_subnets)
                     if not is_ip_allowed:
+                        cls._record_auth_audit(
+                            db=db,
+                            user=user,
+                            action=AuditAction.PERMISSION_DENIED,
+                            client_ip=client_ip,
+                            user_agent=user_agent,
+                            severity="CRITICAL",
+                            status="DENIED",
+                            details={"reason": "IP not in authorized corporate subnets"},
+                        )
+                        db.commit()
                         raise IPAccessRestrictedError(
                             f"ከዚህ የኢንተርኔት አድራሻ ({client_ip}) መግባት አልተፈቀደም (Login from IP '{client_ip}' is blocked. Access is restricted to authorized corporate subnets)"
                         )
                 except ValueError:
+                    cls._record_auth_audit(
+                        db=db,
+                        user=user,
+                        action=AuditAction.PERMISSION_DENIED,
+                        client_ip=client_ip,
+                        user_agent=user_agent,
+                        severity="CRITICAL",
+                        status="DENIED",
+                        details={"reason": "Unparseable client IP"},
+                    )
+                    db.commit()
                     raise IPAccessRestrictedError(
                         f"ትክክለኛ ያልሆነ የኢንተርኔት አድራሻ ({client_ip}) (Unparseable client IP '{client_ip}')"
                     )
@@ -166,17 +252,16 @@ class IAMService:
         db.add(session)
 
         # Audit log login
-        audit = AuditLog(
-            organization_id=user.organization_id,
-            user_id=user.id,
+        cls._record_auth_audit(
+            db=db,
+            user=user,
             action=AuditAction.LOGIN,
-            target_type="USER",
-            target_id=user.id,
-            target_name=user.full_name,
-            ip_address=client_ip,
-            details={"user_agent": user_agent[:128] if user_agent else None}
+            client_ip=client_ip,
+            user_agent=user_agent,
+            severity="INFO",
+            status="SUCCESS",
+            details={"user_agent": user_agent[:128] if user_agent else None},
         )
-        db.add(audit)
         db.commit()
 
         # Generate access token
