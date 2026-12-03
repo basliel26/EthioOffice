@@ -27,6 +27,7 @@ frontend/dist/
 # Storage & Runtime Data
 storage_data/
 backend/storage_data/
+backups/
 uploads/
 *.log
 *.sqlite

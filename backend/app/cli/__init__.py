@@ -1,1 +1,1 @@
-# EthioOffice CLI Tools Package
+"""Administrative CLI utilities for EthioOffice operations."""
