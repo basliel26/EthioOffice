@@ -3,15 +3,29 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import computed_field
 
 
+DEFAULT_DEV_SECRET_KEY = "ethiooffice-dev-secret-key-change-in-production-12345"
+DEFAULT_DEV_LICENSE_KEY = "ethiooffice-offline-licensing-master-key-2026"
+DEFAULT_DEV_EURO_OFFICE_SECRET = "euro-office-secret-change-in-production"
+
+
 class Settings(BaseSettings):
     PROJECT_NAME: str = "EthioOffice API"
     VERSION: str = "0.1.0"
     API_V1_STR: str = "/api/v1"
-    
+    ENVIRONMENT: str = "development"  # "development" | "staging" | "production"
+
     # Security
-    SECRET_KEY: str = "ethiooffice-dev-secret-key-change-in-production-12345"
+    SECRET_KEY: str = DEFAULT_DEV_SECRET_KEY
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 1 day
-    LICENSE_SIGNING_KEY: str = "ethiooffice-offline-licensing-master-key-2026"
+    LICENSE_SIGNING_KEY: str = DEFAULT_DEV_LICENSE_KEY
+    FORCE_HSTS: bool = False
+
+    # HTTP Rate Limiting
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_LOGIN_MAX: int = 20
+    RATE_LIMIT_PUBLIC_VERIFY_MAX: int = 20
+    RATE_LIMIT_PROVISION_MAX: int = 10
 
     # Deployment Topology (Hybrid: On-Premise Intranet vs Cloud SaaS)
     DEPLOYMENT_MODE: str = "ON_PREMISE"  # "ON_PREMISE" | "CLOUD_SAAS"
@@ -59,8 +73,38 @@ class Settings(BaseSettings):
     
     # Euro-Office / Document Server Integration (100% On-Premise & Offline)
     EURO_OFFICE_URL: str = "http://localhost:80"
-    EURO_OFFICE_JWT_SECRET: str = "euro-office-secret-change-in-production"
+    EURO_OFFICE_JWT_SECRET: str = DEFAULT_DEV_EURO_OFFICE_SECRET
     BACKEND_INTERNAL_URL: str = "http://host.docker.internal:8001"
+
+    def validate_production_security(self) -> None:
+        """
+        Fail fast on startup when running in production with insecure default keys or wildcard CORS.
+        """
+        if self.ENVIRONMENT.strip().lower() != "production":
+            return
+
+        violations: List[str] = []
+        if not self.SECRET_KEY or self.SECRET_KEY == DEFAULT_DEV_SECRET_KEY or len(self.SECRET_KEY) < 32:
+            violations.append("SECRET_KEY must be overridden with a unique 32+ character secret")
+        if (
+            not self.LICENSE_SIGNING_KEY
+            or self.LICENSE_SIGNING_KEY == DEFAULT_DEV_LICENSE_KEY
+            or len(self.LICENSE_SIGNING_KEY) < 32
+        ):
+            violations.append("LICENSE_SIGNING_KEY must be overridden with a unique 32+ character secret")
+        if (
+            not self.EURO_OFFICE_JWT_SECRET
+            or self.EURO_OFFICE_JWT_SECRET == DEFAULT_DEV_EURO_OFFICE_SECRET
+            or len(self.EURO_OFFICE_JWT_SECRET) < 16
+        ):
+            violations.append("EURO_OFFICE_JWT_SECRET must be overridden with a non-default secret")
+        if any(origin.strip() == "*" for origin in self.BACKEND_CORS_ORIGINS):
+            violations.append("BACKEND_CORS_ORIGINS cannot include wildcard '*' in production")
+
+        if violations:
+            raise RuntimeError(
+                "Production startup blocked due to insecure configuration: " + "; ".join(violations)
+            )
 
     model_config = SettingsConfigDict(
         env_file=".env",
