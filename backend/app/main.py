@@ -32,6 +32,7 @@ if settings.BACKEND_CORS_ORIGINS:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Total-Count", "Content-Disposition"],
     )
 
 # Include v1 router

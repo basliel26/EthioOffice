@@ -15,7 +15,11 @@ import type {
   LetterRoutingItem,
   LetterAttachment,
   LetterAnalyticsSummary,
+  LetterSequenceConfig,
+  LetterScanPdfResponse,
+  LetterPagedResponse,
   DepartmentItem,
+  DepartmentMemberItem,
   AuditLogItem,
   AuditLedgerVerification,
   StorageAnalytics,
@@ -28,6 +32,12 @@ import type {
   PublicLinkMetadataResponse,
   PublicLinkAccessSession,
   SystemContext,
+  BreadcrumbItem,
+  SearchResponse,
+  SearchSuggestionItem,
+  SearchStatsResponse,
+  ReindexResponse,
+  UnifiedSearchResponse,
 } from './types';
 
 export const api = axios.create({
@@ -228,6 +238,12 @@ export const filesApi = {
     const res = await api.post(`/files/${fileId}/unlock`, { force });
     return res.data;
   },
+  fetchBlob: async (fileId: string): Promise<Blob> => {
+    const res = await api.get(`/files/${fileId}/download`, { responseType: 'blob' });
+    return new Blob([res.data], {
+      type: (res.headers?.['content-type'] as string | undefined) || undefined,
+    });
+  },
   downloadFile: async (fileId: string, filename: string): Promise<void> => {
     const res = await api.get(`/files/${fileId}/download`, { responseType: 'blob' });
     const url = window.URL.createObjectURL(new Blob([res.data]));
@@ -267,6 +283,10 @@ export const filesApi = {
     const res = await api.post<FileItem>(`/files/${fileId}/versions`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
+    return res.data;
+  },
+  getBreadcrumbs: async (itemId: string): Promise<BreadcrumbItem[]> => {
+    const res = await api.get<BreadcrumbItem[]>(`/files/${itemId}/breadcrumbs`);
     return res.data;
   },
 };
@@ -314,36 +334,67 @@ export const notificationsApi = {
 // -------------------------------------------------------------
 // 6. Letter Registry (የደብዳቤ መዝገብ) API
 // -------------------------------------------------------------
+export interface LetterListParams {
+  direction?: string;
+  status?: string;
+  confidentiality?: string;
+  urgency?: string;
+  department_id?: string;
+  ethiopian_year?: number;
+  search?: string;
+  is_overdue?: boolean;
+  assigned_to_me?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+function buildLetterQuery(params?: LetterListParams): URLSearchParams {
+  const query = new URLSearchParams();
+  if (params?.direction) query.append('direction', params.direction);
+  if (params?.status) query.append('status', params.status);
+  if (params?.confidentiality) query.append('confidentiality', params.confidentiality);
+  if (params?.urgency) query.append('urgency', params.urgency);
+  if (params?.department_id) query.append('department_id', params.department_id);
+  if (params?.ethiopian_year) query.append('ethiopian_year', String(params.ethiopian_year));
+  if (params?.search) query.append('search', params.search);
+  if (params?.is_overdue !== undefined) query.append('is_overdue', String(params.is_overdue));
+  if (params?.assigned_to_me !== undefined) query.append('assigned_to_me', String(params.assigned_to_me));
+  if (params?.limit !== undefined) query.append('limit', String(params.limit));
+  if (params?.offset !== undefined) query.append('offset', String(params.offset));
+  return query;
+}
+
 export const lettersApi = {
   getAnalyticsSummary: async (): Promise<LetterAnalyticsSummary> => {
     const res = await api.get<LetterAnalyticsSummary>('/letters/analytics/summary');
     return res.data;
   },
-  list: async (params?: {
-    direction?: string;
-    status?: string;
-    confidentiality?: string;
-    urgency?: string;
-    department_id?: string;
-    ethiopian_year?: number;
-    search?: string;
-    is_overdue?: boolean;
-    limit?: number;
-    offset?: number;
-  }): Promise<LetterRecord[]> => {
-    const query = new URLSearchParams();
-    if (params?.direction) query.append('direction', params.direction);
-    if (params?.status) query.append('status', params.status);
-    if (params?.confidentiality) query.append('confidentiality', params.confidentiality);
-    if (params?.urgency) query.append('urgency', params.urgency);
-    if (params?.department_id) query.append('department_id', params.department_id);
-    if (params?.ethiopian_year) query.append('ethiopian_year', String(params.ethiopian_year));
-    if (params?.search) query.append('search', params.search);
-    if (params?.is_overdue !== undefined) query.append('is_overdue', String(params.is_overdue));
-    if (params?.limit) query.append('limit', String(params.limit));
-    if (params?.offset) query.append('offset', String(params.offset));
+  list: async (params?: LetterListParams): Promise<LetterRecord[]> => {
+    const query = buildLetterQuery(params);
     const res = await api.get<LetterRecord[]>(`/letters?${query.toString()}`);
     return res.data;
+  },
+  listPaged: async (params?: LetterListParams): Promise<LetterPagedResponse> => {
+    const query = buildLetterQuery(params);
+    const res = await api.get<LetterRecord[]>(`/letters?${query.toString()}`);
+    const headerVal = res.headers?.['x-total-count'];
+    const parsedTotal = headerVal !== undefined ? Number(headerVal) : Number.NaN;
+    return {
+      items: res.data,
+      total: Number.isFinite(parsedTotal) ? parsedTotal : res.data.length,
+    };
+  },
+  exportLedger: async (params?: Omit<LetterListParams, 'limit' | 'offset'>): Promise<void> => {
+    const query = buildLetterQuery(params);
+    const res = await api.get(`/letters/export?${query.toString()}`, { responseType: 'blob' });
+    const url = window.URL.createObjectURL(new Blob([res.data]));
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'EthioOffice_Letter_Registry.xlsx');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
   },
   getDetail: async (id: string): Promise<LetterDetail> => {
     const res = await api.get<LetterDetail>(`/letters/${id}`);
@@ -373,6 +424,8 @@ export const lettersApi = {
     return res.data;
   },
   update: async (id: string, data: Partial<{
+    department_id?: string | null;
+    external_reference_number?: string | null;
     subject: string;
     sender_entity: string;
     sender_contact?: string;
@@ -445,23 +498,115 @@ export const lettersApi = {
     const res = await api.delete<{ message: string }>(`/letters/${letterId}/attachments/${attachmentId}`);
     return res.data;
   },
+  draftDocument: async (letterId: string): Promise<LetterAttachment> => {
+    const res = await api.post<LetterAttachment>(`/letters/${letterId}/draft-document`);
+    return res.data;
+  },
+  listSequences: async (): Promise<LetterSequenceConfig[]> => {
+    const res = await api.get<LetterSequenceConfig[]>('/letters/sequences');
+    return res.data;
+  },
+  updateSequence: async (data: {
+    department_id?: string | null;
+    fiscal_year: number;
+    counter_type: 'INWARD' | 'OUTWARD' | 'INTERNAL_MEMO';
+    prefix?: string;
+    format_pattern: string;
+  }): Promise<LetterSequenceConfig> => {
+    const res = await api.put<LetterSequenceConfig>('/letters/sequences', data);
+    return res.data;
+  },
+  scanToPdf: async (params: {
+    files: File[];
+    filename?: string;
+    drive_type?: 'COMPANY' | 'PERSONAL';
+    department_id?: string;
+    letter_id?: string;
+    attachment_type?: 'PRIMARY_SIGNED_PDF' | 'SUPPORTING_DOCUMENT' | 'ANNEX';
+    notes?: string;
+    extract_ocr?: boolean;
+  }): Promise<LetterScanPdfResponse> => {
+    const formData = new FormData();
+    params.files.forEach((f) => formData.append('files', f));
+    if (params.filename) formData.append('filename', params.filename);
+    formData.append('drive_type', params.drive_type || 'COMPANY');
+    if (params.department_id) formData.append('department_id', params.department_id);
+    if (params.letter_id) formData.append('letter_id', params.letter_id);
+    if (params.attachment_type) formData.append('attachment_type', params.attachment_type);
+    if (params.notes) formData.append('notes', params.notes);
+    formData.append('extract_ocr', String(params.extract_ocr !== false));
+    const res = await api.post<LetterScanPdfResponse>('/letters/scan-to-pdf', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
 };
 
 // -------------------------------------------------------------
 // 7. Full-Text Search API
 // -------------------------------------------------------------
+export interface SearchFilesParams {
+  q?: string;
+  file_type?: string;
+  department_id?: string;
+  drive_type?: 'PERSONAL' | 'COMPANY';
+  tag?: string;
+  date_from?: string;
+  date_to?: string;
+  ethiopian_year?: number;
+  sort_by?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export const searchApi = {
-  unified: async (q: string, folder_id?: string | null): Promise<{ documents: FileItem[]; letters: LetterRecord[] }> => {
-    let url = `/search/unified?q=${encodeURIComponent(q)}`;
+  search: async (params?: SearchFilesParams): Promise<SearchResponse> => {
+    const query = new URLSearchParams();
+    if (params?.q) query.append('q', params.q);
+    if (params?.file_type) query.append('file_type', params.file_type);
+    if (params?.department_id) query.append('department_id', params.department_id);
+    if (params?.drive_type) query.append('drive_type', params.drive_type);
+    if (params?.tag) query.append('tag', params.tag);
+    if (params?.date_from) query.append('date_from', params.date_from);
+    if (params?.date_to) query.append('date_to', params.date_to);
+    if (params?.ethiopian_year) query.append('ethiopian_year', String(params.ethiopian_year));
+    if (params?.sort_by) query.append('sort_by', params.sort_by);
+    if (params?.limit !== undefined) query.append('limit', String(params.limit));
+    if (params?.offset !== undefined) query.append('offset', String(params.offset));
+    const qs = query.toString();
+    const res = await api.get<SearchResponse>(qs ? `/search?${qs}` : '/search');
+    return res.data;
+  },
+  unified: async (q: string, folder_id?: string | null, limit: number = 20): Promise<UnifiedSearchResponse> => {
+    let url = `/search/unified?q=${encodeURIComponent(q)}&limit=${limit}`;
     if (folder_id) {
       url += `&folder_id=${encodeURIComponent(folder_id)}`;
     }
-    const res = await api.get<{ documents: FileItem[]; letters: LetterRecord[] }>(url);
+    const res = await api.get<UnifiedSearchResponse>(url);
     return res.data;
   },
-  autocomplete: async (q: string): Promise<string[]> => {
-    const res = await api.get<{ suggestions: string[] }>(`/search/suggest?q=${encodeURIComponent(q)}`);
+  autocomplete: async (q: string, limit: number = 8): Promise<SearchSuggestionItem[]> => {
+    const res = await api.get<{ query: string; suggestions: SearchSuggestionItem[] }>(
+      `/search/suggest?q=${encodeURIComponent(q)}&limit=${limit}`
+    );
     return res.data.suggestions;
+  },
+  getStats: async (): Promise<SearchStatsResponse> => {
+    const res = await api.get<SearchStatsResponse>('/search/stats');
+    return res.data;
+  },
+  reindexFile: async (
+    fileId: string,
+    force: boolean = true
+  ): Promise<{ status: string; file_id: string; word_count: number; character_count: number }> => {
+    const res = await api.post<{ status: string; file_id: string; word_count: number; character_count: number }>(
+      `/search/reindex/${fileId}?force=${force}`
+    );
+    return res.data;
+  },
+  reindexAll: async (force: boolean = false): Promise<ReindexResponse> => {
+    const res = await api.post<ReindexResponse>(`/search/reindex?force=${force}`);
+    return res.data;
   },
 };
 
@@ -619,6 +764,10 @@ export const systemApi = {
 export const departmentsApi = {
   list: async (): Promise<DepartmentItem[]> => {
     const res = await api.get<DepartmentItem[]>('/departments');
+    return res.data;
+  },
+  listMembers: async (departmentId: string): Promise<DepartmentMemberItem[]> => {
+    const res = await api.get<DepartmentMemberItem[]>(`/departments/${departmentId}/members`);
     return res.data;
   },
 };

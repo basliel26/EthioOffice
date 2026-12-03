@@ -494,3 +494,211 @@ def test_nonexistent_entity_guards():
         "recipient_entity": "ክፍል",
     }, headers=headers)
     assert r_attach.status_code == 404
+
+
+def test_letter_sequences_and_accountability_metadata():
+    """Verify sequence format configuration, default dispatch fallback, and accountability names."""
+    admin_token = get_auth_token("admin@abyssinia.et", "Admin123!")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    staff_token = get_auth_token("abebe@abyssinia.et", "Staff123!")
+    staff_headers = {"Authorization": f"Bearer {staff_token}"}
+
+    # 1. Configure a sequence pattern as Admin
+    seq_resp = client.put(
+        "/api/v1/letters/sequences",
+        json={
+            "fiscal_year": 2025,
+            "counter_type": "OUTWARD",
+            "prefix": "CUST",
+            "format_pattern": "{ORG}/{DEPT}/{YEAR}/{SEQ:04d}",
+        },
+        headers=admin_headers,
+    )
+    assert seq_resp.status_code == 200, seq_resp.text
+    assert seq_resp.json()["prefix"] == "CUST"
+
+    # Staff is blocked from configuring sequences
+    staff_seq = client.put(
+        "/api/v1/letters/sequences",
+        json={
+            "fiscal_year": 2025,
+            "counter_type": "OUTWARD",
+            "prefix": "HACK",
+            "format_pattern": "{ORG}/{DEPT}/{YEAR}/{SEQ:04d}",
+        },
+        headers=staff_headers,
+    )
+    assert staff_seq.status_code == 403
+
+    # 2. List sequences
+    list_seq = client.get("/api/v1/letters/sequences", headers=admin_headers)
+    assert list_seq.status_code == 200
+    assert any(s["fiscal_year"] == 2025 and s["prefix"] == "CUST" for s in list_seq.json())
+
+    # 3. Verify accountability names & empty dispatch fallback
+    draft = client.post(
+        "/api/v1/letters",
+        json={
+            "direction": "OUTWARD",
+            "subject": "Accountability & Dispatch Test",
+            "sender_entity": "Abyssinia Enterprise",
+            "recipient_entity": "Partner Org",
+        },
+        headers=staff_headers,
+    ).json()
+    assert draft["created_by_name"] is not None
+
+    client.post(f"/api/v1/letters/{draft['id']}/submit", headers=staff_headers)
+    approved = client.post(f"/api/v1/letters/{draft['id']}/approve", headers=admin_headers).json()
+    assert approved["approved_by_name"] is not None
+
+    # Dispatch with omitted delivery_method -> must safely default to HAND_DELIVERY
+    dispatched = client.post(f"/api/v1/letters/{draft['id']}/dispatch", json={}, headers=admin_headers)
+    assert dispatched.status_code == 200, dispatched.text
+    assert dispatched.json()["delivery_method"] == "HAND_DELIVERY"
+    assert dispatched.json()["dispatched_by_name"] is not None
+
+
+def _make_sample_scan_png(text_lines: list[str]) -> bytes:
+    import io
+    import os
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.new("RGB", (900, 320), "white")
+    draw = ImageDraw.Draw(img)
+    font_path = r"C:\Windows\Fonts\arial.ttf"
+    font = ImageFont.truetype(font_path, 34) if os.path.exists(font_path) else ImageFont.load_default()
+    y = 40
+    for line in text_lines:
+        draw.text((35, y), line, fill="black", font=font)
+        y += 65
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_scan_pages_to_pdf_and_ocr_attachment():
+    """Verify multi-page image assembly into PDF, direct letter attachment, and OCR suggestions."""
+    admin_token = get_auth_token("admin@abyssinia.et", "Admin123!")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    page1 = _make_sample_scan_png([
+        "From: Ministry of Finance",
+        "Ref No: MOF/SCAN/2026/88",
+        "Subject: Annual Compliance Clearance",
+    ])
+    page2 = _make_sample_scan_png([
+        "Approved signed attachment page two.",
+    ])
+
+    # 1. Pre-register scan without letter_id (quick-intake mode)
+    r_pre = client.post(
+        "/api/v1/letters/scan-to-pdf",
+        files=[
+            ("files", ("page1.png", page1, "image/png")),
+            ("files", ("page2.png", page2, "image/png")),
+        ],
+        data={"filename": "inward_clearance_scan", "drive_type": "COMPANY", "extract_ocr": "true"},
+        headers=admin_headers,
+    )
+    assert r_pre.status_code == 201, r_pre.text
+    pre_data = r_pre.json()
+    assert pre_data["page_count"] == 2
+    assert pre_data["file"]["mime_type"] == "application/pdf"
+    assert pre_data["file"]["name"].endswith(".pdf")
+    assert pre_data["attachment"] is None
+    if pre_data["ocr_available"]:
+        assert "COMPLIANCE" in pre_data["extracted_text"].upper()
+        assert pre_data["suggested_metadata"]["external_reference_number"] == "MOF/SCAN/2026/88"
+
+    # 2. Register a letter and attach another multi-page scan directly via letter_id
+    letter = client.post(
+        "/api/v1/letters",
+        json={
+            "direction": "INWARD",
+            "subject": "Scanned Attachment Test Letter",
+            "sender_entity": "Ministry of Finance",
+            "recipient_entity": "Executive Office",
+        },
+        headers=admin_headers,
+    ).json()
+
+    r_att = client.post(
+        "/api/v1/letters/scan-to-pdf",
+        files=[("files", ("signed_page.png", page1, "image/png"))],
+        data={
+            "filename": "signed_inward_letter.pdf",
+            "letter_id": letter["id"],
+            "attachment_type": "PRIMARY_SIGNED_PDF",
+            "notes": "Scanned at front desk",
+        },
+        headers=admin_headers,
+    )
+    assert r_att.status_code == 201, r_att.text
+    att_data = r_att.json()
+    assert att_data["page_count"] == 1
+    assert att_data["attachment"] is not None
+    assert att_data["attachment"]["attachment_type"] == "PRIMARY_SIGNED_PDF"
+
+    detail = client.get(f"/api/v1/letters/{letter['id']}", headers=admin_headers).json()
+    assert detail["attachment_file_id"] == att_data["file"]["id"]
+    assert any(a["file_id"] == att_data["file"]["id"] for a in detail["attachments"])
+
+
+def test_letter_draft_docx_export_pagination_and_notifications():
+    """Verify draft .docx creation, Excel export, X-Total-Count + assigned_to_me, and notifications."""
+    import io
+    import openpyxl
+
+    admin_token = get_auth_token("admin@abyssinia.et", "Admin123!")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    staff_token = get_auth_token("abebe@abyssinia.et", "Staff123!")
+    staff_headers = {"Authorization": f"Bearer {staff_token}"}
+
+    # 1. Staff drafts outward letter & submits -> Admin should receive LETTER_PENDING_APPROVAL notification
+    draft = client.post(
+        "/api/v1/letters",
+        json={
+            "direction": "OUTWARD",
+            "subject": "Quarterly Audit Letter Draft",
+            "sender_entity": "Abyssinia Enterprise",
+            "recipient_entity": "Federal Audit Bureau",
+            "notes": "Please review attached draft memorandum.",
+        },
+        headers=staff_headers,
+    ).json()
+
+    # Generate official .docx draft template via one-click endpoint
+    r_doc = client.post(f"/api/v1/letters/{draft['id']}/draft-document", headers=staff_headers)
+    assert r_doc.status_code == 201, r_doc.text
+    doc_att = r_doc.json()
+    assert doc_att["file_name"].endswith(".docx")
+
+    r_sub = client.post(f"/api/v1/letters/{draft['id']}/submit", headers=staff_headers)
+    assert r_sub.status_code == 200
+
+    admin_notifs = client.get("/api/v1/notifications?limit=20", headers=admin_headers).json()
+    assert any(
+        n["event_type"] == "LETTER_PENDING_APPROVAL" and draft["reference_number"] in n["title"]
+        for n in admin_notifs["items"]
+    )
+
+    # 2. Pagination header & assigned_to_me filter
+    r_list = client.get("/api/v1/letters?limit=2&offset=0", headers=admin_headers)
+    assert r_list.status_code == 200
+    assert "x-total-count" in {k.lower() for k in r_list.headers.keys()}
+    assert int(r_list.headers["X-Total-Count"]) >= 1
+    assert len(r_list.json()) <= 2
+
+    r_mine = client.get("/api/v1/letters?assigned_to_me=true", headers=staff_headers)
+    assert r_mine.status_code == 200
+    assert any(item["id"] == draft["id"] for item in r_mine.json())
+
+    # 3. Excel (.xlsx) Ledger Export
+    r_exp = client.get("/api/v1/letters/export?direction=OUTWARD", headers=admin_headers)
+    assert r_exp.status_code == 200
+    assert "spreadsheetml" in r_exp.headers.get("content-type", "")
+    wb = openpyxl.load_workbook(io.BytesIO(r_exp.content))
+    ws = wb.active
+    exported_refs = [ws.cell(row=r, column=1).value for r in range(2, ws.max_row + 1)]
+    assert draft["reference_number"] in exported_refs

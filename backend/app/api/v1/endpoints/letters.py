@@ -1,6 +1,9 @@
+import io
+import re
 import uuid
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, File, Form, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -11,6 +14,7 @@ from app.models.letter import (
     LetterStatus,
     LetterConfidentiality,
     LetterUrgency,
+    DeliveryMethod,
 )
 from app.schemas.letter import (
     LetterCreate,
@@ -23,6 +27,9 @@ from app.schemas.letter import (
     LetterApprovalRequest,
     LetterDispatchRequest,
     LetterAnalyticsSummary,
+    LetterSequenceResponse,
+    LetterSequenceUpdate,
+    LetterScanPdfResponse,
 )
 from app.schemas.letter_attachment import LetterAttachmentCreate, LetterAttachmentResponse
 from app.services.letter_service import LetterService
@@ -42,25 +49,95 @@ def get_letter_analytics(
     return LetterService.get_analytics_summary(db=db, user=current_user)
 
 
-@router.get("", response_model=List[LetterResponse])
-def list_letters(
-    direction: Optional[LetterDirection] = Query(None, description="Filter by direction: INWARD, OUTWARD, INTERNAL_MEMO"),
-    status: Optional[LetterStatus] = Query(None, description="Filter by status"),
-    confidentiality: Optional[LetterConfidentiality] = Query(None, description="Filter by security classification"),
-    urgency: Optional[LetterUrgency] = Query(None, description="Filter by urgency level"),
-    department_id: Optional[uuid.UUID] = Query(None, description="Filter by issuing/owning department"),
-    ethiopian_year: Optional[int] = Query(None, description="Filter by Ethiopian fiscal year (e.g. 2018)"),
-    search: Optional[str] = Query(None, description="Search by ref number, subject, sender, or recipient (Amharic normalized)"),
-    is_overdue: Optional[bool] = Query(None, description="Filter letters breaching Ethiopian working day SLA"),
-    limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+@router.get("/sequences", response_model=List[LetterSequenceResponse])
+def list_letter_sequences(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    List and search official corporate letter registry records with RBAC security clearance.
+    List active reference number sequence configurations for the organization.
     """
-    return LetterService.list_letters(
+    return LetterService.list_sequences(db=db, user=current_user)
+
+
+@router.put("/sequences", response_model=LetterSequenceResponse)
+def configure_letter_sequence(
+    payload: LetterSequenceUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Create or update reference numbering prefix and pattern for a department, direction, and fiscal year.
+    Requires Organization Administrator privileges.
+    """
+    return LetterService.upsert_sequence(db=db, user=current_user, payload=payload)
+
+
+@router.post("/scan-to-pdf", response_model=LetterScanPdfResponse, status_code=status.HTTP_201_CREATED)
+async def scan_pages_to_pdf(
+    files: List[UploadFile] = File(..., description="One or more scanned page images or PDF files"),
+    filename: Optional[str] = Form(None),
+    drive_type: str = Form("COMPANY"),
+    department_id: Optional[uuid.UUID] = Form(None),
+    letter_id: Optional[uuid.UUID] = Form(None),
+    attachment_type: str = Form("PRIMARY_SIGNED_PDF"),
+    notes: Optional[str] = Form(None),
+    extract_ocr: bool = Form(True),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Combines uploaded/camera-captured letter pages (JPG, PNG, WEBP, TIFF, PDF) into a
+    single multi-page PDF saved in Drive, indexes text via OCR, and optionally attaches
+    the PDF to a letter record.
+    """
+    if not files:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="At least one scanned page or PDF is required")
+    if len(files) > 40:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Maximum 40 pages per scan batch")
+    if not re.match(r"^(PRIMARY_SIGNED_PDF|SUPPORTING_DOCUMENT|ANNEX)$", attachment_type):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment_type")
+
+    file_items = []
+    for f in files:
+        raw = await f.read()
+        if raw:
+            file_items.append((f.filename or "scan.jpg", raw))
+
+    if not file_items:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded scan files were empty")
+
+    return LetterService.scan_and_save_pdf(
+        db=db,
+        org_id=current_user.organization_id,
+        actor=current_user,
+        file_items=file_items,
+        filename=filename,
+        drive_type=drive_type,
+        department_id=department_id,
+        letter_id=letter_id,
+        attachment_type=attachment_type,
+        notes=notes,
+        extract_ocr=extract_ocr,
+    )
+
+
+@router.get("/export")
+def export_letter_registry_ledger(
+    direction: Optional[LetterDirection] = Query(None),
+    status: Optional[LetterStatus] = Query(None),
+    confidentiality: Optional[LetterConfidentiality] = Query(None),
+    urgency: Optional[LetterUrgency] = Query(None),
+    department_id: Optional[uuid.UUID] = Query(None),
+    ethiopian_year: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+    is_overdue: Optional[bool] = Query(None),
+    assigned_to_me: Optional[bool] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Export filtered official correspondence ledger as an Excel (.xlsx) workbook."""
+    xlsx_bytes = LetterService.export_ledger_xlsx(
         db=db,
         user=current_user,
         direction=direction,
@@ -71,9 +148,52 @@ def list_letters(
         ethiopian_year=ethiopian_year,
         search=search,
         is_overdue=is_overdue,
+        assigned_to_me=assigned_to_me,
+    )
+    return StreamingResponse(
+        io.BytesIO(xlsx_bytes),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="EthioOffice_Letter_Registry.xlsx"'},
+    )
+
+
+@router.get("", response_model=List[LetterResponse])
+def list_letters(
+    response: Response,
+    direction: Optional[LetterDirection] = Query(None, description="Filter by direction: INWARD, OUTWARD, INTERNAL_MEMO"),
+    status: Optional[LetterStatus] = Query(None, description="Filter by status"),
+    confidentiality: Optional[LetterConfidentiality] = Query(None, description="Filter by security classification"),
+    urgency: Optional[LetterUrgency] = Query(None, description="Filter by urgency level"),
+    department_id: Optional[uuid.UUID] = Query(None, description="Filter by issuing/owning department"),
+    ethiopian_year: Optional[int] = Query(None, description="Filter by Ethiopian fiscal year (e.g. 2018)"),
+    search: Optional[str] = Query(None, description="Search by ref number, subject, sender, or recipient (Amharic normalized)"),
+    is_overdue: Optional[bool] = Query(None, description="Filter letters breaching Ethiopian working day SLA"),
+    assigned_to_me: Optional[bool] = Query(None, description="Filter letters assigned or routed directly to current user"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    List and search official corporate letter registry records with RBAC security clearance.
+    """
+    items, total = LetterService.list_letters_with_count(
+        db=db,
+        user=current_user,
+        direction=direction,
+        status_filter=status,
+        confidentiality=confidentiality,
+        urgency=urgency,
+        department_id=department_id,
+        ethiopian_year=ethiopian_year,
+        search=search,
+        is_overdue=is_overdue,
+        assigned_to_me=assigned_to_me,
         limit=limit,
         offset=offset,
     )
+    response.headers["X-Total-Count"] = str(total)
+    return items
 
 
 @router.post("", response_model=LetterResponse)
@@ -175,7 +295,7 @@ def dispatch_letter(
         db=db,
         user=current_user,
         letter_id=id,
-        delivery_method=payload.delivery_method or LetterUrgency.NORMAL,
+        delivery_method=payload.delivery_method or DeliveryMethod.HAND_DELIVERY,
         dispatched_date_gc=payload.dispatched_date_gc,
     )
     return LetterService.get_letter_detail(db=db, user=current_user, letter_id=letter.id)
@@ -268,6 +388,19 @@ def attach_drive_file(
         notes=payload.notes,
         actor=current_user,
     )
+
+
+@router.post("/{id}/draft-document", response_model=LetterAttachmentResponse, status_code=status.HTTP_201_CREATED)
+def draft_letter_word_document(
+    id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Generate an official pre-formatted .docx template for a letter, store it in Company Drive,
+    attach it to the letter, and return the attachment ready for Euro-Office editing.
+    """
+    return LetterService.draft_word_document(db=db, user=current_user, letter_id=id)
 
 
 @router.get("/{id}/attachments", response_model=List[LetterAttachmentResponse])

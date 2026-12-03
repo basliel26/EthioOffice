@@ -4,12 +4,15 @@ from typing import Tuple, Optional
 import pypdf
 import docx
 import openpyxl
+from pptx import Presentation
+from app.services.ocr_service import OcrService
 
 
 class TextExtractor:
     """
-    Multi-format document text extractor supporting Word (.docx), PDF (.pdf),
-    Excel spreadsheets (.xlsx), plain text, Markdown, and CSV files.
+    Multi-format document text extractor supporting Word (.docx), PowerPoint (.pptx),
+    PDF (.pdf, including scanned image OCR fallback), Excel spreadsheets (.xlsx),
+    scanned images (.png/.jpg/.webp/.tif via OCR), plain text, Markdown, and CSV files.
     """
 
     MAX_EXTRACT_CHARS = 500_000  # Cap extraction to 500KB of text per file
@@ -57,7 +60,17 @@ class TextExtractor:
             elif ext == ".xlsx" or (mime_type and "spreadsheetml" in mime_type):
                 text_content = cls._extract_xlsx(content_bytes)
 
-            # 4. Text, Markdown, CSV, JSON, Log, XML, HTML
+            # 4. PowerPoint Presentations (.pptx)
+            elif ext == ".pptx" or (mime_type and "presentationml" in mime_type):
+                text_content = cls._extract_pptx(content_bytes)
+
+            # 5. Scanned Images (.png, .jpg, .webp, .tiff, .bmp) via OCR
+            elif ext in OcrService.IMAGE_EXTENSIONS or (mime_type and mime_type.startswith("image/")):
+                text_content, ocr_ok = OcrService.extract_text_from_image_bytes(content_bytes)
+                if not ocr_ok and not text_content:
+                    return None, "OCR engine unavailable for scanned images", 0, 0
+
+            # 6. Text, Markdown, CSV, JSON, Log, XML, HTML
             elif ext in [".txt", ".md", ".markdown", ".csv", ".json", ".log", ".xml", ".html", ".rst", ".yaml", ".yml", ".py"]:
                 text_content = cls._extract_text(content_bytes)
 
@@ -113,7 +126,14 @@ class TextExtractor:
             t = page.extract_text()
             if t and t.strip():
                 parts.append(t.strip())
-        return "\n".join(parts)
+        combined = "\n".join(parts)
+
+        # Fallback to OCR on embedded raster images when PDF contains no selectable text
+        if len(combined.strip()) < 20:
+            ocr_text, _ = OcrService.extract_text_from_scanned_pdf(content_bytes)
+            if ocr_text and len(ocr_text.strip()) > len(combined.strip()):
+                return ocr_text
+        return combined
 
     @classmethod
     def _extract_xlsx(cls, content_bytes: bytes) -> str:
@@ -126,6 +146,25 @@ class TextExtractor:
                 row_vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
                 if row_vals:
                     parts.append(" | ".join(row_vals))
+        return "\n".join(parts)
+
+    @classmethod
+    def _extract_pptx(cls, content_bytes: bytes) -> str:
+        prs = Presentation(io.BytesIO(content_bytes))
+        parts = []
+        for idx, slide in enumerate(prs.slides, start=1):
+            parts.append(f"--- Slide {idx} ---")
+            for shape in slide.shapes:
+                if shape.has_text_frame:
+                    for paragraph in shape.text_frame.paragraphs:
+                        text = paragraph.text.strip()
+                        if text:
+                            parts.append(text)
+                if shape.has_table:
+                    for row in shape.table.rows:
+                        row_vals = [cell.text.strip() for cell in row.cells if cell.text and cell.text.strip()]
+                        if row_vals:
+                            parts.append(" | ".join(row_vals))
         return "\n".join(parts)
 
     @classmethod

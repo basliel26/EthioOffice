@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Folder,
   FolderPlus,
@@ -49,6 +49,8 @@ const tagsMemoryCache: { data: TagItem[] | null; timestamp: number } = { data: n
 
 export const DrivePage: React.FC<DrivePageProps> = ({ viewMode = 'PERSONAL' }) => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const deepLinkFolderId = searchParams.get('folderId');
   const initialKey = `${viewMode}_root`;
   const initialCached = driveMemoryCache.get(initialKey);
 
@@ -84,17 +86,20 @@ export const DrivePage: React.FC<DrivePageProps> = ({ viewMode = 'PERSONAL' }) =
 
   // Reset folder navigation & breadcrumbs when switching between drive views
   useEffect(() => {
-    const key = `${viewMode}_root`;
-    const cached = driveMemoryCache.get(key);
-    if (cached) {
-      setFiles(cached);
-      setIsLoading(false);
-    } else {
-      setFiles([]);
-      setIsLoading(true);
+    const hasDeepLink = new URLSearchParams(window.location.search).has('folderId');
+    if (!hasDeepLink) {
+      const key = `${viewMode}_root`;
+      const cached = driveMemoryCache.get(key);
+      if (cached) {
+        setFiles(cached);
+        setIsLoading(false);
+      } else {
+        setFiles([]);
+        setIsLoading(true);
+      }
+      setCurrentFolderId(null);
+      setBreadcrumbs([{ id: null, name: getRootBreadcrumbName(viewMode) }]);
     }
-    setCurrentFolderId(null);
-    setBreadcrumbs([{ id: null, name: getRootBreadcrumbName(viewMode) }]);
     setSelectedTagFilter(null);
     setSelectedItem(null);
     setShowNewDocMenu(false);
@@ -102,6 +107,31 @@ export const DrivePage: React.FC<DrivePageProps> = ({ viewMode = 'PERSONAL' }) =
     setRowContextMenu(null);
     setActiveRowMenuId(null);
   }, [viewMode]);
+
+  // Deep-link into a folder when navigated from Search or Command Palette
+  useEffect(() => {
+    if (!deepLinkFolderId) return;
+    if (viewMode !== 'PERSONAL' && viewMode !== 'COMPANY') return;
+
+    let cancelled = false;
+    setCurrentFolderId(deepLinkFolderId);
+    filesApi
+      .getBreadcrumbs(deepLinkFolderId)
+      .then((crumbs) => {
+        if (cancelled) return;
+        setBreadcrumbs([
+          { id: null, name: getRootBreadcrumbName(viewMode) },
+          ...crumbs.map((c) => ({ id: c.id, name: c.name })),
+        ]);
+      })
+      .catch(() => {
+        // leave current breadcrumbs intact if unavailable
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [deepLinkFolderId, viewMode]);
 
 
 
@@ -347,6 +377,9 @@ export const DrivePage: React.FC<DrivePageProps> = ({ viewMode = 'PERSONAL' }) =
         return;
       }
 
+      if (searchParams.has('folderId')) {
+        setSearchParams({}, { replace: true });
+      }
       setCurrentFolderId(null);
       setSelectedItem(null);
       setBreadcrumbs([{ id: null, name: getRootBreadcrumbName(viewMode) }]);
@@ -539,6 +572,9 @@ export const DrivePage: React.FC<DrivePageProps> = ({ viewMode = 'PERSONAL' }) =
   };
 
   const handleOpenFolder = (folder: FileItem) => {
+    if (searchParams.has('folderId')) {
+      setSearchParams({}, { replace: true });
+    }
     setSelectedItem(null);
     const key = `${viewMode}_${folder.id}`;
     const cached = driveMemoryCache.get(key);
@@ -554,6 +590,9 @@ export const DrivePage: React.FC<DrivePageProps> = ({ viewMode = 'PERSONAL' }) =
   };
 
   const handleNavigateBreadcrumb = (index: number) => {
+    if (searchParams.has('folderId')) {
+      setSearchParams({}, { replace: true });
+    }
     setSelectedItem(null);
     const target = breadcrumbs[index];
     const key = `${viewMode}_${target.id || 'root'}`;

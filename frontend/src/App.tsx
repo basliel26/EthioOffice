@@ -8,6 +8,7 @@ import { LoginPage } from './pages/auth/LoginPage';
 import { RegisterOrgPage } from './pages/auth/RegisterOrgPage';
 import { DrivePage } from './pages/drive/DrivePage';
 import { LettersPage } from './pages/letters/LettersPage';
+import { SearchPage } from './pages/search/SearchPage';
 import { AdminAuditPage } from './pages/admin/AdminAuditPage';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage';
 import { AdminOrganizationPage } from './pages/admin/AdminOrganizationPage';
@@ -86,8 +87,14 @@ export default function App() {
             <Route path="/drive/trash" element={<DrivePage key="TRASH" viewMode="TRASH" />} />
 
             {/* Official Letter Registry */}
-            <Route path="/letters" element={<LettersPage />} />
+            <Route path="/letters" element={<LettersPage key="ALL" defaultDirection="ALL" />} />
+            <Route path="/letters/inward" element={<LettersPage key="INWARD" defaultDirection="INWARD" />} />
+            <Route path="/letters/outward" element={<LettersPage key="OUTWARD" defaultDirection="OUTWARD" />} />
+            <Route path="/letters/memos" element={<LettersPage key="INTERNAL_MEMO" defaultDirection="INTERNAL_MEMO" />} />
             <Route path="/letters/:id" element={<LettersPage />} />
+
+            {/* Workspace Search */}
+            <Route path="/search" element={<SearchPage />} />
 
             {/* Admin & Compliance */}
             <Route path="/admin/organization" element={<AdminOrganizationPage />} />

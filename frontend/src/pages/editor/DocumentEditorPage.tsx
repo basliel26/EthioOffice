@@ -95,7 +95,7 @@ export const DocumentEditorPage: React.FC = () => {
   const [lastSavedTime, setLastSavedTime] = useState<Date | null>(null);
 
   // Formatting State (Native Engine)
-  const [selectedFont, setSelectedFont] = useState<string>('Inter');
+  const [selectedFont, setSelectedFont] = useState<string>('Montserrat, sans-serif');
   const [selectedFontSize, setSelectedFontSize] = useState<string>('14px');
   const [textAlign, setTextAlign] = useState<'left' | 'center' | 'right'>('left');
 
@@ -933,7 +933,8 @@ export const DocumentEditorPage: React.FC = () => {
             className="text-xs px-2 py-1 rounded-md border border-slate-200 bg-white font-medium text-slate-700 hover:border-slate-300 focus:outline-none focus:ring-1 focus:ring-blue-500"
             title="Select Font Family"
           >
-            <option value="Inter">Inter (System Default)</option>
+            <option value="Montserrat, sans-serif">Montserrat (App Default)</option>
+            <option value="Inter">Inter</option>
             <option value="'Abyssinica SIL', serif">Abyssinica SIL (Ge'ez / Amharic)</option>
             <option value="'Nyala', sans-serif">Nyala (Ethiopic Standard)</option>
             <option value="Calibri, sans-serif">Calibri</option>

@@ -8,6 +8,11 @@ import {
   Clock,
   Trash2,
   Mail,
+  ChevronDown,
+  ChevronRight,
+  ArrowDownLeft,
+  ArrowUpRight,
+  FileText,
   Shield,
   FileCheck,
   Search,
@@ -33,6 +38,7 @@ export const AppShell: React.FC = () => {
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isLettersOpen, setIsLettersOpen] = useState(() => location.pathname.startsWith('/letters'));
   const [analytics, setAnalytics] = useState<StorageAnalytics | null>(null);
 
   useEffect(() => {
@@ -58,12 +64,16 @@ export const AppShell: React.FC = () => {
   };
 
   const getPageTitle = (path: string): string => {
+    if (path.startsWith('/search')) return 'Workspace Search';
     if (path.startsWith('/drive/personal')) return 'Personal Drive';
     if (path.startsWith('/drive/company')) return 'Company Drive';
     if (path.startsWith('/drive/shared')) return 'Shared with me';
     if (path.startsWith('/drive/starred')) return 'Starred Documents';
     if (path.startsWith('/drive/recent')) return 'Recent Activity';
     if (path.startsWith('/drive/trash')) return 'Recycle Bin';
+    if (path.startsWith('/letters/inward')) return 'Inward Letters';
+    if (path.startsWith('/letters/outward')) return 'Outward Letters';
+    if (path.startsWith('/letters/memos')) return 'Internal Memos';
     if (path.startsWith('/letters')) return 'Letter Registry';
     if (path.startsWith('/admin/organization')) return 'Organization Profile';
     if (path.startsWith('/admin/audit')) return 'Audit Ledger & Compliance';
@@ -155,6 +165,10 @@ export const AppShell: React.FC = () => {
                 Quick Access
               </p>
               <nav className="space-y-1">
+                <NavLink to="/search" className={navItemClass} title="Workspace Search">
+                  <Search className="w-[18px] h-[18px] shrink-0" />
+                  <span className={isCollapsed ? 'md:hidden' : ''}>Search</span>
+                </NavLink>
                 <NavLink
                   to="/drive/starred"
                   className={navItemClass}
@@ -227,10 +241,101 @@ export const AppShell: React.FC = () => {
                 Correspondence
               </p>
               <nav className="space-y-1">
-                <NavLink to="/letters" className={navItemClass} end title="Letter Registry">
-                  <Mail className="w-[18px] h-[18px] shrink-0" />
-                  <span className={isCollapsed ? 'md:hidden' : ''}>Letter Registry</span>
-                </NavLink>
+                {isCollapsed ? (
+                  <NavLink to="/letters" className={navItemClass} title="Letter Registry">
+                    <Mail className="w-[18px] h-[18px] shrink-0" />
+                  </NavLink>
+                ) : (
+                  <div>
+                    <div
+                      className={`flex items-center rounded-xl transition-all duration-150 ${
+                        location.pathname.startsWith('/letters')
+                          ? 'bg-blue-50/70 text-blue-700'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+                      }`}
+                    >
+                      <NavLink
+                        to="/letters"
+                        onClick={() => setIsLettersOpen(true)}
+                        className="flex-1 flex items-center gap-3 px-3 py-2.5 text-sm font-semibold min-w-0"
+                        title="Letter Registry"
+                      >
+                        <Mail className="w-[18px] h-[18px] shrink-0" />
+                        <span className="truncate">Letter Registry</span>
+                      </NavLink>
+                      <button
+                        type="button"
+                        onClick={() => setIsLettersOpen((prev) => !prev)}
+                        aria-label={isLettersOpen ? 'Collapse letter folders' : 'Expand letter folders'}
+                        className="p-2 mr-1 rounded-lg hover:bg-blue-100/60 text-current transition-colors cursor-pointer"
+                      >
+                        {isLettersOpen ? (
+                          <ChevronDown className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 shrink-0" />
+                        )}
+                      </button>
+                    </div>
+
+                    {isLettersOpen && (
+                      <div className="mt-1 ml-4 pl-2.5 border-l border-slate-200/80 space-y-0.5">
+                        <NavLink
+                          to="/letters"
+                          end
+                          className={({ isActive }) =>
+                            `flex items-center gap-2.5 px-3 py-2 text-[13px] rounded-xl transition-all ${
+                              isActive
+                                ? 'bg-blue-50 text-blue-700 font-semibold'
+                                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 font-medium'
+                            }`
+                          }
+                        >
+                          <Mail className="w-4 h-4 shrink-0" />
+                          <span>All Correspondence</span>
+                        </NavLink>
+                        <NavLink
+                          to="/letters/inward"
+                          className={({ isActive }) =>
+                            `flex items-center gap-2.5 px-3 py-2 text-[13px] rounded-xl transition-all ${
+                              isActive
+                                ? 'bg-blue-50 text-blue-700 font-semibold'
+                                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 font-medium'
+                            }`
+                          }
+                        >
+                          <ArrowDownLeft className="w-4 h-4 shrink-0" />
+                          <span>Inward Letters</span>
+                        </NavLink>
+                        <NavLink
+                          to="/letters/outward"
+                          className={({ isActive }) =>
+                            `flex items-center gap-2.5 px-3 py-2 text-[13px] rounded-xl transition-all ${
+                              isActive
+                                ? 'bg-blue-50 text-blue-700 font-semibold'
+                                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 font-medium'
+                            }`
+                          }
+                        >
+                          <ArrowUpRight className="w-4 h-4 shrink-0" />
+                          <span>Outward Letters</span>
+                        </NavLink>
+                        <NavLink
+                          to="/letters/memos"
+                          className={({ isActive }) =>
+                            `flex items-center gap-2.5 px-3 py-2 text-[13px] rounded-xl transition-all ${
+                              isActive
+                                ? 'bg-blue-50 text-blue-700 font-semibold'
+                                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 font-medium'
+                            }`
+                          }
+                        >
+                          <FileText className="w-4 h-4 shrink-0" />
+                          <span>Internal Memos</span>
+                        </NavLink>
+                      </div>
+                    )}
+                  </div>
+                )}
               </nav>
             </div>
 

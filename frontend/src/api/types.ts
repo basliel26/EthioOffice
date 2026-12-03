@@ -176,10 +176,10 @@ export interface LetterRoutingItem {
   to_department_id: string;
   to_department_name?: string;
   transferred_at: string;
-  action_required: 'FOR_ACTION' | 'FOR_INFORMATION' | 'FOR_APPROVAL' | 'FOR_COMMENT' | 'FOR_FILING';
+  action_required: 'FOR_ACTION' | 'FOR_INFORMATION' | 'FOR_APPROVAL' | 'FOR_COMMENT' | 'FOR_ARCHIVE';
   priority: 'NORMAL' | 'URGENT' | 'VERY_URGENT';
   instructions?: string;
-  status: 'PENDING' | 'ACKNOWLEDGED' | 'IN_PROGRESS' | 'COMPLETED' | 'REJECTED';
+  status: 'PENDING' | 'ACKNOWLEDGED' | 'COMPLETED';
   acknowledged_at?: string;
   completed_at?: string;
   response_notes?: string;
@@ -196,7 +196,7 @@ export interface LetterRecord {
   status: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'DISPATCHED' | 'RECEIVED' | 'REJECTED' | 'ARCHIVED';
   confidentiality: 'NORMAL' | 'CONFIDENTIAL' | 'STRICTLY_CONFIDENTIAL';
   urgency: 'NORMAL' | 'URGENT' | 'VERY_URGENT';
-  delivery_method?: 'HAND_DELIVERY' | 'POSTAL' | 'COURIER' | 'ELECTRONIC_EMAIL' | 'INTERNAL_DISPATCH' | string;
+  delivery_method?: 'HAND_DELIVERY' | 'POSTAL' | 'EMAIL' | 'INTERNAL_DISPATCH' | 'FAX' | string;
   subject: string;
   sender_entity: string;
   sender_contact?: string;
@@ -223,15 +223,62 @@ export interface LetterRecord {
   reply_to_letter_id?: string;
   notes?: string;
   created_by_id?: string;
+  created_by_name?: string;
   assigned_to_id?: string;
+  assigned_to_name?: string;
+  approved_by_name?: string;
+  rejected_by_name?: string;
+  dispatched_by_name?: string;
+  reply_to_reference_number?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface LetterReplySummary {
+  id: string;
+  reference_number: string;
+  direction: 'INWARD' | 'OUTWARD' | 'INTERNAL_MEMO';
+  status: LetterRecord['status'];
+  subject: string;
+  date_gc: string;
 }
 
 export interface LetterDetail extends LetterRecord {
   routings: LetterRoutingItem[];
   attachments: LetterAttachment[];
+  replies?: LetterReplySummary[];
   reply_count: number;
+}
+
+export interface LetterSequenceConfig {
+  id: string;
+  department_id?: string;
+  department_name?: string;
+  fiscal_year: number;
+  counter_type: 'INWARD' | 'OUTWARD' | 'INTERNAL_MEMO' | string;
+  current_number: number;
+  prefix: string;
+  format_pattern: string;
+}
+
+export interface LetterScanMetadataSuggestions {
+  subject?: string | null;
+  external_reference_number?: string | null;
+  sender_entity?: string | null;
+}
+
+export interface LetterScanPdfResponse {
+  file: FileItem;
+  attachment?: LetterAttachment | null;
+  page_count: number;
+  ocr_available: boolean;
+  extracted_text: string;
+  suggested_metadata: LetterScanMetadataSuggestions;
+}
+
+export interface LetterPagedResponse {
+  items: LetterRecord[];
+  total: number;
 }
 
 export interface LetterAnalyticsSummary {
@@ -261,6 +308,14 @@ export interface DepartmentItem {
   storage_quota_bytes?: number;
   used_storage_bytes: number;
   storage_quota_gb?: number;
+}
+
+export interface DepartmentMemberItem {
+  user_id: string;
+  full_name: string;
+  email: string;
+  is_lead: boolean;
+  joined_at: string;
 }
 
 export interface AuditLogItem {
@@ -462,4 +517,93 @@ export interface PublicLinkAccessSession {
   token: string;
   access_granted: boolean;
   message: string;
+}
+
+export interface BreadcrumbItem {
+  id: string;
+  name: string;
+  is_folder: boolean;
+}
+
+// -------------------------------------------------------------
+// Module 10: Full-Text Search & Metadata Indexing Types
+// -------------------------------------------------------------
+export interface SearchResultItem {
+  file_id: string;
+  name: string;
+  is_folder: boolean;
+  drive_type: 'PERSONAL' | 'COMPANY' | string;
+  mime_type?: string;
+  size_bytes: number;
+  owner_id: string;
+  owner_name?: string;
+  department_id?: string;
+  department_name?: string;
+  updated_at: string;
+  updated_at_ec?: string;
+  relevance_score: number;
+  highlight_snippet?: string;
+  tags: string[];
+}
+
+export interface SearchFacets {
+  file_types?: Record<string, number>;
+  drive_types?: Record<string, number>;
+  departments?: Record<string, number>;
+}
+
+export interface SearchResponse {
+  query?: string;
+  total_hits: number;
+  items: SearchResultItem[];
+  limit: number;
+  offset: number;
+  facets: SearchFacets;
+}
+
+export interface SearchSuggestionItem {
+  text: string;
+  type: 'file' | 'tag' | 'department' | 'keyword' | string;
+  score: number;
+}
+
+export interface SearchStatsResponse {
+  total_files: number;
+  indexed_files: number;
+  pending_files: number;
+  failed_files: number;
+  total_characters_indexed: number;
+  total_words_indexed: number;
+}
+
+export interface ReindexResponse {
+  status: string;
+  message: string;
+  indexed_count: number;
+  failed_count: number;
+  skipped_count: number;
+}
+
+export interface UnifiedSearchLetterItem {
+  id: string;
+  reference_number: string;
+  direction: 'INWARD' | 'OUTWARD' | 'INTERNAL_MEMO' | string;
+  status: string;
+  urgency?: string;
+  confidentiality?: string;
+  department_name?: string;
+  subject: string;
+  sender_entity: string;
+  recipient_entity: string;
+  date_ec: string;
+  date_gc: string;
+  due_date_gc?: string;
+  is_overdue?: boolean;
+}
+
+export interface UnifiedSearchResponse {
+  query?: string;
+  total_hits: number;
+  documents: SearchResultItem[];
+  letters: UnifiedSearchLetterItem[];
 }

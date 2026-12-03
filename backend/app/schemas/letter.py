@@ -12,6 +12,7 @@ from app.models.letter import (
     RoutingStatus,
 )
 from app.schemas.letter_attachment import LetterAttachmentResponse
+from app.schemas.file import FileItemResponse
 
 
 class LetterRoutingCreate(BaseModel):
@@ -71,6 +72,8 @@ class LetterCreate(BaseModel):
 
 
 class LetterUpdate(BaseModel):
+    department_id: Optional[uuid.UUID] = None
+    external_reference_number: Optional[str] = None
     subject: Optional[str] = Field(None, min_length=2, max_length=500)
     sender_entity: Optional[str] = Field(None, min_length=2, max_length=255)
     sender_contact: Optional[str] = None
@@ -83,6 +86,38 @@ class LetterUpdate(BaseModel):
     attachment_file_id: Optional[uuid.UUID] = None
     notes: Optional[str] = None
     assigned_to_id: Optional[uuid.UUID] = None
+
+
+class LetterReplySummary(BaseModel):
+    id: uuid.UUID
+    reference_number: str
+    direction: LetterDirection
+    status: LetterStatus
+    subject: str
+    date_gc: date
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class LetterSequenceResponse(BaseModel):
+    id: uuid.UUID
+    department_id: Optional[uuid.UUID] = None
+    department_name: Optional[str] = None
+    fiscal_year: int
+    counter_type: str
+    current_number: int
+    prefix: str
+    format_pattern: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class LetterSequenceUpdate(BaseModel):
+    department_id: Optional[uuid.UUID] = None
+    fiscal_year: int
+    counter_type: LetterDirection
+    prefix: Optional[str] = Field(None, min_length=1, max_length=20)
+    format_pattern: str = Field(..., min_length=3, max_length=100)
 
 
 class LetterApprovalRequest(BaseModel):
@@ -133,7 +168,13 @@ class LetterResponse(BaseModel):
     reply_to_letter_id: Optional[uuid.UUID] = None
     notes: Optional[str] = None
     created_by_id: Optional[uuid.UUID] = None
+    created_by_name: Optional[str] = None
     assigned_to_id: Optional[uuid.UUID] = None
+    assigned_to_name: Optional[str] = None
+    approved_by_name: Optional[str] = None
+    rejected_by_name: Optional[str] = None
+    dispatched_by_name: Optional[str] = None
+    reply_to_reference_number: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -143,6 +184,7 @@ class LetterResponse(BaseModel):
 class LetterDetailResponse(LetterResponse):
     routings: List[LetterRoutingResponse] = []
     attachments: List[LetterAttachmentResponse] = []
+    replies: List[LetterReplySummary] = []
     reply_count: int = 0
 
 
@@ -160,3 +202,20 @@ class LetterAnalyticsSummary(BaseModel):
     confidential_count: int
     by_department: Dict[str, int]
     by_urgency: Dict[str, int]
+
+
+class LetterScanMetadataSuggestions(BaseModel):
+    subject: Optional[str] = None
+    external_reference_number: Optional[str] = None
+    sender_entity: Optional[str] = None
+
+
+class LetterScanPdfResponse(BaseModel):
+    file: FileItemResponse
+    attachment: Optional[LetterAttachmentResponse] = None
+    page_count: int = 1
+    ocr_available: bool = False
+    extracted_text: str = ""
+    suggested_metadata: LetterScanMetadataSuggestions = Field(
+        default_factory=LetterScanMetadataSuggestions
+    )

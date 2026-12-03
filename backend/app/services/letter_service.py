@@ -1,3 +1,6 @@
+import io
+import os
+import re
 import uuid
 from datetime import date, datetime, timezone
 from typing import Optional, List, Dict, Any, Tuple
@@ -20,7 +23,8 @@ from app.models.letter import (
 from app.models.user import User, UserRole
 from app.models.department import Department, UserDepartment
 from app.models.organization import Organization
-from app.models.file import FileItem
+from app.models.file import FileItem, DriveType
+from app.models.search import FileSearchIndex
 from app.models.audit import AuditLog, AuditAction
 from app.models.letter_attachment import LetterAttachment
 from app.services.localization_service import LocalizationService
@@ -35,6 +39,11 @@ from app.schemas.letter import (
     LetterDetailResponse,
     LetterRoutingResponse,
     LetterAnalyticsSummary,
+    LetterReplySummary,
+    LetterSequenceResponse,
+    LetterSequenceUpdate,
+    LetterScanMetadataSuggestions,
+    LetterScanPdfResponse,
 )
 
 
@@ -146,13 +155,14 @@ class LetterService:
         }).first()
 
         current_num = res[0]
+        effective_prefix = res[1] or org_prefix
         fmt_pattern = res[2] or "{ORG}/{DEPT}/{YEAR}/{SEQ:04d}"
 
         geez_year = LocalizationService.arabic_to_geez(fiscal_year)
         geez_seq = LocalizationService.arabic_to_geez(current_num)
 
         formatted = fmt_pattern.format(
-            ORG=org_prefix,
+            ORG=effective_prefix,
             DEPT=dept_code,
             YEAR=fiscal_year,
             SEQ=current_num,
@@ -312,6 +322,19 @@ class LetterService:
         if letter.status in (LetterStatus.DISPATCHED, LetterStatus.ARCHIVED) and not cls._is_admin(user):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot edit dispatched or archived letters")
 
+        if "department_id" in payload.model_fields_set:
+            if payload.department_id is not None:
+                dept = db.query(Department).filter(
+                    Department.id == payload.department_id,
+                    Department.organization_id == user.organization_id,
+                ).first()
+                if not dept:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Specified department not found")
+            letter.department_id = payload.department_id
+        if "external_reference_number" in payload.model_fields_set:
+            letter.external_reference_number = (
+                payload.external_reference_number.strip() if payload.external_reference_number else None
+            )
         if payload.subject is not None:
             letter.subject = payload.subject.strip()
         if payload.sender_entity is not None:
@@ -373,6 +396,45 @@ class LetterService:
         letter.updated_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(letter)
+
+        # Notify department leads and organization admins for review
+        try:
+            from app.services.notification_service import NotificationService
+
+            approver_ids = set()
+            admins = db.query(User).filter(
+                User.organization_id == user.organization_id,
+                User.is_active == True,
+                User.role.in_([UserRole.ADMIN, UserRole.SUPER_ADMIN]),
+            ).all()
+            for a in admins:
+                approver_ids.add(a.id)
+
+            if letter.department_id:
+                dept_leads = db.query(UserDepartment).filter(
+                    UserDepartment.department_id == letter.department_id,
+                    UserDepartment.is_department_lead == True,
+                ).all()
+                for dl in dept_leads:
+                    approver_ids.add(dl.user_id)
+
+            approver_ids.discard(user.id)
+            for target_uid in approver_ids:
+                NotificationService.create_notification(
+                    db=db,
+                    org_id=user.organization_id,
+                    user_id=target_uid,
+                    actor_id=user.id,
+                    event_type="LETTER_PENDING_APPROVAL",
+                    title=f"Approval Requested: {letter.reference_number}",
+                    title_amharic=f"ማጽደቅ የሚፈልግ ደብዳቤ፦ {letter.reference_number}",
+                    message=f"{user.full_name} submitted '{letter.subject}' for managerial approval.",
+                    message_amharic=f"{user.full_name} '{letter.subject}' ለማጽደቅ አቅርበዋል::",
+                    link=f"/letters/{letter.id}",
+                )
+        except Exception:
+            pass
+
         return letter
 
     @classmethod
@@ -691,6 +753,28 @@ class LetterService:
         routing.acknowledged_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(routing)
+
+        try:
+            from app.services.notification_service import NotificationService
+
+            if routing.from_user_id and routing.from_user_id != user.id:
+                parent_letter = db.query(LetterRegistry).filter(LetterRegistry.id == routing.letter_id).first()
+                ref = parent_letter.reference_number if parent_letter else str(routing.letter_id)
+                NotificationService.create_notification(
+                    db=db,
+                    org_id=user.organization_id,
+                    user_id=routing.from_user_id,
+                    actor_id=user.id,
+                    event_type="LETTER_ROUTING_ACKNOWLEDGED",
+                    title=f"Routing Acknowledged: {ref}",
+                    title_amharic=f"የደብዳቤ መድረሱ ተረጋግጧል፦ {ref}",
+                    message=f"{user.full_name} acknowledged receipt of letter {ref}.",
+                    message_amharic=f"{user.full_name} የደብዳቤ {ref} መድረሱን አረጋግጠዋል::",
+                    link=f"/letters/{routing.letter_id}",
+                )
+        except Exception:
+            pass
+
         return routing
 
     @classmethod
@@ -718,6 +802,28 @@ class LetterService:
         routing.response_notes = response_notes.strip()
         db.commit()
         db.refresh(routing)
+
+        try:
+            from app.services.notification_service import NotificationService
+
+            if routing.from_user_id and routing.from_user_id != user.id:
+                parent_letter = db.query(LetterRegistry).filter(LetterRegistry.id == routing.letter_id).first()
+                ref = parent_letter.reference_number if parent_letter else str(routing.letter_id)
+                NotificationService.create_notification(
+                    db=db,
+                    org_id=user.organization_id,
+                    user_id=routing.from_user_id,
+                    actor_id=user.id,
+                    event_type="LETTER_ROUTING_COMPLETED",
+                    title=f"Routing Completed: {ref}",
+                    title_amharic=f"የደብዳቤ እርምጃ ተጠናቋል፦ {ref}",
+                    message=f"{user.full_name} completed routed task on {ref}: {routing.response_notes[:120]}",
+                    message_amharic=f"{user.full_name} በደብዳቤ {ref} የተመራውን እርምጃ አጠናቀዋል::",
+                    link=f"/letters/{routing.letter_id}",
+                )
+        except Exception:
+            pass
+
         return routing
 
     @classmethod
@@ -751,6 +857,15 @@ class LetterService:
         db.commit()
         db.refresh(letter)
         return letter
+
+    @staticmethod
+    def _resolve_user_names(db: Session, user_ids: List[Optional[uuid.UUID]]) -> Dict[uuid.UUID, str]:
+        """Batch resolves full names for distinct non-null user IDs."""
+        valid_ids = list({uid for uid in user_ids if uid is not None})
+        if not valid_ids:
+            return {}
+        users = db.query(User.id, User.full_name).filter(User.id.in_(valid_ids)).all()
+        return {uid: name for uid, name in users}
 
     @classmethod
     def get_letter_detail(cls, db: Session, user: User, letter_id: uuid.UUID) -> LetterDetailResponse:
@@ -810,15 +925,49 @@ class LetterService:
                 )
             )
 
-        # Department name
+        # Department & Attachment metadata
         dept = db.query(Department).filter(Department.id == letter.department_id).first() if letter.department_id else None
-        # Attachment filename
         attach = db.query(FileItem).filter(FileItem.id == letter.attachment_file_id).first() if letter.attachment_file_id else None
 
-        # Reply count
-        reply_count = db.query(func.count(LetterRegistry.id)).filter(
+        # Accountability user names
+        user_names = cls._resolve_user_names(
+            db,
+            [
+                letter.created_by_id,
+                letter.assigned_to_id,
+                letter.approved_by_id,
+                letter.rejected_by_id,
+                letter.dispatched_by_id,
+            ],
+        )
+
+        # Parent letter ref if this is a reply
+        parent_ref = None
+        if letter.reply_to_letter_id:
+            parent_letter = db.query(LetterRegistry).filter(
+                LetterRegistry.id == letter.reply_to_letter_id,
+                LetterRegistry.organization_id == user.organization_id,
+            ).first()
+            if parent_letter and cls.check_letter_access(parent_letter, user, db):
+                parent_ref = parent_letter.reference_number
+
+        # Reply thread summaries (filtered by clearance)
+        child_letters = db.query(LetterRegistry).filter(
             LetterRegistry.reply_to_letter_id == letter.id,
-        ).scalar() or 0
+            LetterRegistry.organization_id == user.organization_id,
+        ).order_by(LetterRegistry.created_at.desc()).all()
+        visible_replies = [
+            LetterReplySummary(
+                id=rep.id,
+                reference_number=rep.reference_number,
+                direction=rep.direction,
+                status=rep.status,
+                subject=rep.subject,
+                date_gc=rep.date_gc,
+            )
+            for rep in child_letters
+            if cls.check_letter_access(rep, user, db)
+        ]
 
         return LetterDetailResponse(
             id=letter.id,
@@ -858,16 +1007,23 @@ class LetterService:
             reply_to_letter_id=letter.reply_to_letter_id,
             notes=letter.notes,
             created_by_id=letter.created_by_id,
+            created_by_name=user_names.get(letter.created_by_id) if letter.created_by_id else None,
             assigned_to_id=letter.assigned_to_id,
+            assigned_to_name=user_names.get(letter.assigned_to_id) if letter.assigned_to_id else None,
+            approved_by_name=user_names.get(letter.approved_by_id) if letter.approved_by_id else None,
+            rejected_by_name=user_names.get(letter.rejected_by_id) if letter.rejected_by_id else None,
+            dispatched_by_name=user_names.get(letter.dispatched_by_id) if letter.dispatched_by_id else None,
+            reply_to_reference_number=parent_ref,
             created_at=letter.created_at,
             updated_at=letter.updated_at,
             routings=routing_responses,
             attachments=cls.list_attachments(db, user.organization_id, letter.id, user),
-            reply_count=reply_count,
+            replies=visible_replies,
+            reply_count=len(visible_replies),
         )
 
     @classmethod
-    def list_letters(
+    def _query_accessible_letters(
         cls,
         db: Session,
         user: User,
@@ -879,12 +1035,9 @@ class LetterService:
         ethiopian_year: Optional[int] = None,
         search: Optional[str] = None,
         is_overdue: Optional[bool] = None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> List[LetterResponse]:
-        """
-        List letters with multi-field search and RBAC access filtering.
-        """
+        assigned_to_me: Optional[bool] = None,
+    ) -> List[LetterRegistry]:
+        """Applies filters and RBAC access checks returning ordered matching letters."""
         query = db.query(LetterRegistry).filter(
             LetterRegistry.organization_id == user.organization_id,
         )
@@ -901,6 +1054,18 @@ class LetterService:
             query = query.filter(LetterRegistry.department_id == department_id)
         if ethiopian_year:
             query = query.filter(LetterRegistry.ethiopian_year == ethiopian_year)
+
+        if assigned_to_me is True:
+            routed_ids_subq = db.query(LetterRouting.letter_id).filter(
+                LetterRouting.organization_id == user.organization_id,
+                LetterRouting.to_user_id == user.id,
+            )
+            query = query.filter(
+                or_(
+                    LetterRegistry.assigned_to_id == user.id,
+                    LetterRegistry.id.in_(routed_ids_subq),
+                )
+            )
 
         today = date.today()
         if is_overdue is True:
@@ -929,18 +1094,61 @@ class LetterService:
                     LetterRegistry.subject.ilike(term),
                     LetterRegistry.sender_entity.ilike(raw_term),
                     LetterRegistry.recipient_entity.ilike(raw_term),
+                    LetterRegistry.notes.ilike(raw_term),
+                    LetterRegistry.notes.ilike(term),
                 )
             )
 
-        letters = query.order_by(LetterRegistry.created_at.desc()).offset(offset).limit(limit).all()
+        letters = query.order_by(LetterRegistry.created_at.desc()).all()
+        return [l for l in letters if cls.check_letter_access(l, user, db)]
+
+    @classmethod
+    def list_letters_with_count(
+        cls,
+        db: Session,
+        user: User,
+        direction: Optional[LetterDirection] = None,
+        status_filter: Optional[LetterStatus] = None,
+        confidentiality: Optional[LetterConfidentiality] = None,
+        urgency: Optional[LetterUrgency] = None,
+        department_id: Optional[uuid.UUID] = None,
+        ethiopian_year: Optional[int] = None,
+        search: Optional[str] = None,
+        is_overdue: Optional[bool] = None,
+        assigned_to_me: Optional[bool] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[LetterResponse], int]:
+        """List paginated letters with multi-field search, RBAC checks, and total accessible count."""
+        accessible_letters = cls._query_accessible_letters(
+            db=db,
+            user=user,
+            direction=direction,
+            status_filter=status_filter,
+            confidentiality=confidentiality,
+            urgency=urgency,
+            department_id=department_id,
+            ethiopian_year=ethiopian_year,
+            search=search,
+            is_overdue=is_overdue,
+            assigned_to_me=assigned_to_me,
+        )
+        total_count = len(accessible_letters)
+        page_items = accessible_letters[offset : offset + limit]
+
+        today = date.today()
+        user_ids: List[Optional[uuid.UUID]] = []
+        for l in page_items:
+            user_ids.extend([l.created_by_id, l.assigned_to_id, l.approved_by_id, l.rejected_by_id, l.dispatched_by_id])
+        user_names = cls._resolve_user_names(db, user_ids)
+
+        dept_map = {
+            d.id: d.name
+            for d in db.query(Department).filter(Department.organization_id == user.organization_id).all()
+        }
 
         results = []
-        for l in letters:
-            # RBAC check
-            if not cls.check_letter_access(l, user, db):
-                continue
-
-            dept = db.query(Department).filter(Department.id == l.department_id).first() if l.department_id else None
+        for l in page_items:
             attach = db.query(FileItem).filter(FileItem.id == l.attachment_file_id).first() if l.attachment_file_id else None
 
             days_remaining = None
@@ -954,7 +1162,7 @@ class LetterService:
                     id=l.id,
                     organization_id=l.organization_id,
                     department_id=l.department_id,
-                    department_name=dept.name if dept else None,
+                    department_name=dept_map.get(l.department_id) if l.department_id else None,
                     reference_number=l.reference_number,
                     external_reference_number=l.external_reference_number,
                     direction=l.direction,
@@ -988,12 +1196,51 @@ class LetterService:
                     reply_to_letter_id=l.reply_to_letter_id,
                     notes=l.notes,
                     created_by_id=l.created_by_id,
+                    created_by_name=user_names.get(l.created_by_id) if l.created_by_id else None,
                     assigned_to_id=l.assigned_to_id,
+                    assigned_to_name=user_names.get(l.assigned_to_id) if l.assigned_to_id else None,
+                    approved_by_name=user_names.get(l.approved_by_id) if l.approved_by_id else None,
+                    rejected_by_name=user_names.get(l.rejected_by_id) if l.rejected_by_id else None,
+                    dispatched_by_name=user_names.get(l.dispatched_by_id) if l.dispatched_by_id else None,
                     created_at=l.created_at,
                     updated_at=l.updated_at,
                 )
             )
-        return results
+        return results, total_count
+
+    @classmethod
+    def list_letters(
+        cls,
+        db: Session,
+        user: User,
+        direction: Optional[LetterDirection] = None,
+        status_filter: Optional[LetterStatus] = None,
+        confidentiality: Optional[LetterConfidentiality] = None,
+        urgency: Optional[LetterUrgency] = None,
+        department_id: Optional[uuid.UUID] = None,
+        ethiopian_year: Optional[int] = None,
+        search: Optional[str] = None,
+        is_overdue: Optional[bool] = None,
+        assigned_to_me: Optional[bool] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[LetterResponse]:
+        items, _ = cls.list_letters_with_count(
+            db=db,
+            user=user,
+            direction=direction,
+            status_filter=status_filter,
+            confidentiality=confidentiality,
+            urgency=urgency,
+            department_id=department_id,
+            ethiopian_year=ethiopian_year,
+            search=search,
+            is_overdue=is_overdue,
+            assigned_to_me=assigned_to_me,
+            limit=limit,
+            offset=offset,
+        )
+        return items
 
     @classmethod
     def get_analytics_summary(cls, db: Session, user: User) -> LetterAnalyticsSummary:
@@ -1221,7 +1468,11 @@ class LetterService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ተያያዥ ሰነድ አልተገኘም (Attachment not found)")
 
         if letter.attachment_file_id == att.file_id:
-            letter.attachment_file_id = None
+            remaining = db.query(LetterAttachment).filter(
+                LetterAttachment.letter_id == letter.id,
+                LetterAttachment.id != att.id,
+            ).order_by(LetterAttachment.created_at.asc()).first()
+            letter.attachment_file_id = remaining.file_id if remaining else None
 
         db.delete(att)
 
@@ -1237,3 +1488,466 @@ class LetterService:
         db.add(audit)
         db.commit()
         return True
+
+    @classmethod
+    def list_sequences(cls, db: Session, user: User) -> List[LetterSequenceResponse]:
+        """Lists configured sequential reference counters for the organization."""
+        sequences = db.query(LetterSequence).filter(
+            LetterSequence.organization_id == user.organization_id,
+        ).order_by(LetterSequence.fiscal_year.desc(), LetterSequence.counter_type.asc()).all()
+
+        dept_map = {
+            d.id: d.name
+            for d in db.query(Department).filter(Department.organization_id == user.organization_id).all()
+        }
+
+        return [
+            LetterSequenceResponse(
+                id=seq.id,
+                department_id=seq.department_id,
+                department_name=dept_map.get(seq.department_id) if seq.department_id else "General Registry",
+                fiscal_year=seq.fiscal_year,
+                counter_type=seq.counter_type,
+                current_number=seq.current_number,
+                prefix=seq.prefix,
+                format_pattern=seq.format_pattern,
+            )
+            for seq in sequences
+        ]
+
+    @classmethod
+    def upsert_sequence(cls, db: Session, user: User, payload: LetterSequenceUpdate) -> LetterSequenceResponse:
+        """Creates or updates a sequential reference numbering format for a tenant/department."""
+        if not cls._is_admin(user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Organization Administrators can configure numbering sequences",
+            )
+
+        dept_name = "General Registry"
+        dept_code = "GEN"
+        if payload.department_id:
+            dept = db.query(Department).filter(
+                Department.id == payload.department_id,
+                Department.organization_id == user.organization_id,
+            ).first()
+            if not dept:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Specified department not found")
+            dept_name = dept.name
+            dept_code = dept.code or "GEN"
+
+        if "{SEQ" not in payload.format_pattern and "{GEEZ_SEQ" not in payload.format_pattern:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Format pattern must contain a sequence token such as {SEQ:04d} or {GEEZ_SEQ}",
+            )
+
+        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+        default_prefix = org.slug.upper().replace("-", "")[:4] if org else "EO"
+        prefix = (payload.prefix or default_prefix).strip().upper()
+
+        # Dry-run format check so malformed placeholders fail cleanly before saving
+        try:
+            payload.format_pattern.format(
+                ORG=prefix,
+                DEPT=dept_code,
+                YEAR=payload.fiscal_year,
+                SEQ=1,
+                GEEZ_YEAR=LocalizationService.arabic_to_geez(payload.fiscal_year),
+                GEEZ_SEQ=LocalizationService.arabic_to_geez(1),
+            )
+        except (KeyError, ValueError, IndexError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid sequence format pattern: {exc}",
+            )
+
+        seq = db.query(LetterSequence).filter(
+            LetterSequence.organization_id == user.organization_id,
+            LetterSequence.department_id == payload.department_id,
+            LetterSequence.fiscal_year == payload.fiscal_year,
+            LetterSequence.counter_type == payload.counter_type.value,
+        ).first()
+
+        if not seq:
+            seq = LetterSequence(
+                organization_id=user.organization_id,
+                department_id=payload.department_id,
+                fiscal_year=payload.fiscal_year,
+                counter_type=payload.counter_type.value,
+                current_number=0,
+                prefix=prefix,
+                format_pattern=payload.format_pattern.strip(),
+            )
+            db.add(seq)
+        else:
+            seq.prefix = prefix
+            seq.format_pattern = payload.format_pattern.strip()
+            seq.updated_at = datetime.now(timezone.utc)
+
+        db.commit()
+        db.refresh(seq)
+
+        return LetterSequenceResponse(
+            id=seq.id,
+            department_id=seq.department_id,
+            department_name=dept_name,
+            fiscal_year=seq.fiscal_year,
+            counter_type=seq.counter_type,
+            current_number=seq.current_number,
+            prefix=seq.prefix,
+            format_pattern=seq.format_pattern,
+        )
+
+    @classmethod
+    def scan_and_save_pdf(
+        cls,
+        db: Session,
+        org_id: uuid.UUID,
+        actor: User,
+        file_items: List[Tuple[str, bytes]],
+        filename: Optional[str] = None,
+        drive_type: str = "COMPANY",
+        department_id: Optional[uuid.UUID] = None,
+        letter_id: Optional[uuid.UUID] = None,
+        attachment_type: str = "PRIMARY_SIGNED_PDF",
+        notes: Optional[str] = None,
+        extract_ocr: bool = True,
+    ) -> LetterScanPdfResponse:
+        """
+        Assembles one or more scanned images and/or PDF pages into a unified PDF,
+        stores it in Drive via StorageService (triggering search indexing + OCR),
+        optionally attaches it directly to an official letter, and returns extracted
+        OCR text alongside suggested metadata hints.
+        """
+        from app.services.ocr_service import OcrService
+        from app.services.text_extractor import TextExtractor
+        from app.services.storage_service import (
+            StorageService,
+            StorageDomainError,
+            StorageQuotaExceededError,
+        )
+        from app.services.capability_service import LicenseReadOnlyLockdownError
+
+        CapabilityService.verify_organization_write_access(db, org_id)
+
+        if letter_id:
+            letter = db.query(LetterRegistry).filter(
+                LetterRegistry.id == letter_id,
+                LetterRegistry.organization_id == org_id,
+            ).first()
+            if not letter:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ደብዳቤው አልተገኘም (Letter not found)")
+            if not cls.check_letter_access(letter, actor, db):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ይህን ደብዳቤ የማየት ፈቃድ የለዎትም (Access denied to letter)")
+
+        try:
+            pdf_bytes, page_count = OcrService.assemble_pdf(file_items)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+        raw_name = (filename or "").strip() or f"Letter_Scan_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.pdf"
+        drive_enum = DriveType.COMPANY if drive_type.upper() == "COMPANY" else DriveType.PERSONAL
+        raw_name = cls._dedupe_drive_filename(
+            db=db,
+            org_id=org_id,
+            actor=actor,
+            drive_enum=drive_enum,
+            raw_name=raw_name,
+            ext=".pdf",
+        )
+
+        try:
+            file_resp = StorageService.upload_file_stream(
+                db=db,
+                org_id=org_id,
+                user=actor,
+                stream=io.BytesIO(pdf_bytes),
+                filename=raw_name,
+                content_type="application/pdf",
+                parent_id=None,
+                drive_type=drive_enum.value,
+                department_id=department_id,
+            )
+        except LicenseReadOnlyLockdownError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+        except StorageQuotaExceededError as exc:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc))
+        except StorageDomainError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+        attachment_resp = None
+        if letter_id:
+            attachment_resp = cls.attach_drive_file(
+                db=db,
+                org_id=org_id,
+                letter_id=letter_id,
+                file_id=file_resp.id,
+                attachment_type=attachment_type,
+                notes=notes,
+                actor=actor,
+            )
+
+        extracted_text = ""
+        if extract_ocr:
+            search_idx = db.query(FileSearchIndex).filter(FileSearchIndex.file_id == file_resp.id).first()
+            if search_idx and search_idx.extracted_text:
+                extracted_text = search_idx.extracted_text
+            else:
+                txt, _, _, _ = TextExtractor.extract_from_bytes(pdf_bytes, ".pdf", "application/pdf")
+                extracted_text = txt or ""
+
+        suggestions_dict = OcrService.suggest_letter_metadata(extracted_text) if extracted_text else {}
+
+        return LetterScanPdfResponse(
+            file=file_resp,
+            attachment=attachment_resp,
+            page_count=page_count,
+            ocr_available=OcrService.is_available(),
+            extracted_text=extracted_text[:10_000],
+            suggested_metadata=LetterScanMetadataSuggestions(**suggestions_dict),
+        )
+
+    @classmethod
+    def _dedupe_drive_filename(
+        cls,
+        db: Session,
+        org_id: uuid.UUID,
+        actor: User,
+        drive_enum: DriveType,
+        raw_name: str,
+        ext: str,
+    ) -> str:
+        safe = re.sub(r'[\\/:*?"<>|]+', "_", os.path.basename(raw_name)).strip(" .")
+        if not safe:
+            safe = f"Letter_Document_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}{ext}"
+        if not safe.lower().endswith(ext):
+            safe = f"{safe}{ext}"
+
+        existing_query = db.query(FileItem.name).filter(
+            FileItem.organization_id == org_id,
+            FileItem.parent_id == None,
+            FileItem.drive_type == drive_enum,
+            FileItem.is_deleted == False,
+        )
+        if drive_enum == DriveType.PERSONAL:
+            existing_query = existing_query.filter(FileItem.owner_id == actor.id)
+        existing_names = {row[0] for row in existing_query.all()}
+        if safe in existing_names:
+            stem = safe[:-len(ext)]
+            counter = 1
+            while f"{stem} ({counter}){ext}" in existing_names:
+                counter += 1
+            safe = f"{stem} ({counter}){ext}"
+        return safe
+
+    @classmethod
+    def draft_word_document(
+        cls,
+        db: Session,
+        user: User,
+        letter_id: uuid.UUID,
+    ) -> LetterAttachmentResponse:
+        """
+        Generates a pre-formatted official .docx letter template populated with the
+        correspondence metadata (org letterhead, ref no, GC/EC dates, parties, subject),
+        stores it in Company Drive, and attaches it to the letter for editing in Euro-Office.
+        """
+        import docx
+        from app.services.storage_service import (
+            StorageService,
+            StorageDomainError,
+            StorageQuotaExceededError,
+        )
+        from app.services.capability_service import LicenseReadOnlyLockdownError
+
+        CapabilityService.verify_organization_write_access(db, user.organization_id)
+
+        letter = db.query(LetterRegistry).filter(
+            LetterRegistry.id == letter_id,
+            LetterRegistry.organization_id == user.organization_id,
+        ).first()
+        if not letter:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Letter not found")
+        if not cls.check_letter_access(letter, user, db):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+        if letter.status == LetterStatus.ARCHIVED:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot create draft on archived letter")
+
+        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+        org_name = org.name if org else "EthioOffice Enterprise"
+
+        doc = docx.Document()
+        heading = doc.add_heading(org_name, level=1)
+        heading.alignment = 1  # Center letterhead
+
+        doc.add_paragraph(f"Reference Number: {letter.reference_number}")
+        if letter.external_reference_number:
+            doc.add_paragraph(f"External Reference: {letter.external_reference_number}")
+        doc.add_paragraph(f"Date: {letter.date_gc.isoformat()} ({letter.date_ec})")
+        doc.add_paragraph(f"From: {letter.sender_entity}")
+        doc.add_paragraph(f"To: {letter.recipient_entity}")
+        if letter.cc_entities:
+            doc.add_paragraph(f"CC: {', '.join(letter.cc_entities)}")
+
+        subj_para = doc.add_paragraph()
+        run = subj_para.add_run(f"Subject: {letter.subject}")
+        run.bold = True
+
+        doc.add_paragraph("")
+        doc.add_paragraph(letter.notes.strip() if letter.notes and letter.notes.strip() else "Dear Sir / Madam,")
+        doc.add_paragraph("")
+        doc.add_paragraph("Write your official letter body here...")
+        doc.add_paragraph("")
+        doc.add_paragraph("Sincerely,")
+        doc.add_paragraph(letter.sender_entity)
+
+        buf = io.BytesIO()
+        doc.save(buf)
+        docx_bytes = buf.getvalue()
+
+        clean_name = cls._dedupe_drive_filename(
+            db=db,
+            org_id=user.organization_id,
+            actor=user,
+            drive_enum=DriveType.COMPANY,
+            raw_name=f"{letter.reference_number}_Draft.docx",
+            ext=".docx",
+        )
+
+        try:
+            file_resp = StorageService.upload_file_stream(
+                db=db,
+                org_id=user.organization_id,
+                user=user,
+                stream=io.BytesIO(docx_bytes),
+                filename=clean_name,
+                content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                parent_id=None,
+                drive_type="COMPANY",
+                department_id=letter.department_id,
+            )
+        except LicenseReadOnlyLockdownError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+        except StorageQuotaExceededError as exc:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc))
+        except StorageDomainError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+        att_type = "PRIMARY_SIGNED_PDF" if not letter.attachment_file_id else "SUPPORTING_DOCUMENT"
+        return cls.attach_drive_file(
+            db=db,
+            org_id=user.organization_id,
+            letter_id=letter.id,
+            file_id=file_resp.id,
+            attachment_type=att_type,
+            notes="Official draft generated for Euro-Office editing",
+            actor=user,
+        )
+
+    @classmethod
+    def export_ledger_xlsx(
+        cls,
+        db: Session,
+        user: User,
+        direction: Optional[LetterDirection] = None,
+        status_filter: Optional[LetterStatus] = None,
+        confidentiality: Optional[LetterConfidentiality] = None,
+        urgency: Optional[LetterUrgency] = None,
+        department_id: Optional[uuid.UUID] = None,
+        ethiopian_year: Optional[int] = None,
+        search: Optional[str] = None,
+        is_overdue: Optional[bool] = None,
+        assigned_to_me: Optional[bool] = None,
+    ) -> bytes:
+        """Generates a styled Excel (.xlsx) registry ledger export matching current filters."""
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill
+
+        letters = cls._query_accessible_letters(
+            db=db,
+            user=user,
+            direction=direction,
+            status_filter=status_filter,
+            confidentiality=confidentiality,
+            urgency=urgency,
+            department_id=department_id,
+            ethiopian_year=ethiopian_year,
+            search=search,
+            is_overdue=is_overdue,
+            assigned_to_me=assigned_to_me,
+        )
+        dept_map = {
+            d.id: d.name
+            for d in db.query(Department).filter(Department.organization_id == user.organization_id).all()
+        }
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Letter Registry Ledger"
+
+        headers = [
+            "Reference No",
+            "External Ref",
+            "Direction",
+            "Status",
+            "Subject",
+            "Sender",
+            "Recipient",
+            "Department",
+            "Urgency",
+            "Confidentiality",
+            "Date (EC)",
+            "Date (GC)",
+            "Due Date (EC)",
+            "Due Date (GC)",
+            "SLA Status",
+            "Delivery Method",
+            "Dispatched At (EC)",
+        ]
+        ws.append(headers)
+
+        header_font = Font(bold=True, color="FFFFFF")
+        header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+        for cell in ws[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+
+        today = date.today()
+        for l in letters:
+            if l.status in (LetterStatus.ARCHIVED, LetterStatus.DISPATCHED):
+                sla_label = l.status.value
+            elif l.due_date_gc and l.due_date_gc < today:
+                sla_label = "OVERDUE"
+            elif l.due_date_gc:
+                sla_label = f"{(l.due_date_gc - today).days}d remaining"
+            else:
+                sla_label = "N/A"
+
+            ws.append([
+                l.reference_number,
+                l.external_reference_number or "",
+                l.direction.value,
+                l.status.value,
+                l.subject,
+                l.sender_entity,
+                l.recipient_entity,
+                dept_map.get(l.department_id, "General Registry") if l.department_id else "General Registry",
+                l.urgency.value,
+                l.confidentiality.value,
+                l.date_ec,
+                l.date_gc.isoformat() if l.date_gc else "",
+                l.due_date_ec or "",
+                l.due_date_gc.isoformat() if l.due_date_gc else "",
+                sla_label,
+                l.delivery_method.value if l.delivery_method else "",
+                l.dispatched_at_ec or "",
+            ])
+
+        for col in ws.columns:
+            max_len = max((len(str(c.value or "")) for c in col), default=10)
+            ws.column_dimensions[col[0].column_letter].width = min(48, max(14, max_len + 3))
+
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue()

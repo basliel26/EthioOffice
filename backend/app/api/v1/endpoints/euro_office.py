@@ -381,6 +381,11 @@ def save_document_text(
             file_item.updated_at = now
             db.commit()
             db.refresh(file_item)
+            try:
+                from app.services.search_service import SearchService
+                SearchService.index_file(db, file_item.id, force=True)
+            except Exception:
+                pass
             return StorageService.to_file_response(db, file_item, current_user)
 
     # Otherwise (manual save OR new session milestone): upload new version (vN+1)

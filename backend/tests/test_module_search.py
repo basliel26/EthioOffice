@@ -154,6 +154,18 @@ def make_test_xlsx(rows: list) -> bytes:
     return buf.getvalue()
 
 
+def make_test_pptx(text: str) -> bytes:
+    """Generate a valid PowerPoint .pptx byte buffer."""
+    from pptx import Presentation
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "EthioOffice Enterprise Presentation"
+    slide.placeholders[1].text = text
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
 # =====================================================================
 # Test 1: Multi-Format Text Extractor
 # =====================================================================
@@ -201,6 +213,13 @@ def test_text_extractor_formats():
     jt, jerr, jc, jw = TextExtractor.extract_from_bytes(json_bytes, ".json")
     assert jerr is None
     assert "EthioOffice" in jt
+
+    # 7. PowerPoint .pptx
+    pptx_bytes = make_test_pptx("ስትራቴጂያዊ የአፈጻጸም ግምገማ Executive Summary")
+    ptx_t, ptx_err, ptx_c, ptx_w = TextExtractor.extract_from_bytes(pptx_bytes, ".pptx")
+    assert ptx_err is None
+    assert "Executive Summary" in ptx_t
+    assert "ስትራቴጂያዊ" in ptx_t
 
 
 # =====================================================================
@@ -631,3 +650,49 @@ def test_search_file_rename_and_version_reindex():
     assert s3.status_code == 200
     hits_v2 = s3.json()["items"]
     assert any(h["file_id"] == file_id for h in hits_v2)
+
+
+# =====================================================================
+# Test 12: Scanned Image & Image-Only PDF OCR Indexing
+# =====================================================================
+
+def test_scanned_pdf_and_image_ocr_indexing(db_session: Session):
+    """
+    Verifies that scanned PNG images and image-only PDFs run through OCR fallback
+    and become discoverable via full-text search when an OCR backend is available.
+    """
+    import os
+    from PIL import Image, ImageDraw, ImageFont
+    from app.services.ocr_service import OcrService
+
+    ctx = create_search_tenant_and_users("srch-ocr")
+    admin_h = ctx["admin_headers"]
+
+    img = Image.new("RGB", (900, 220), "white")
+    draw = ImageDraw.Draw(img)
+    font_path = r"C:\Windows\Fonts\arial.ttf"
+    font = ImageFont.truetype(font_path, 38) if os.path.exists(font_path) else ImageFont.load_default()
+    draw.text((30, 80), "QUARTERLY TREASURY DIRECTIVE 2026", fill="black", font=font)
+
+    pdf_buf = io.BytesIO()
+    img.save(pdf_buf, format="PDF", resolution=150.0)
+    pdf_bytes = pdf_buf.getvalue()
+
+    up_r = client.post(
+        "/api/v1/files/upload",
+        files={"file": ("scanned_treasury_directive.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+        data={"drive_type": "COMPANY"},
+        headers=admin_h,
+    )
+    assert up_r.status_code == 201, up_r.text
+    file_id = up_r.json()["id"]
+
+    if OcrService.is_available():
+        idx = db_session.query(FileSearchIndex).filter(FileSearchIndex.file_id == uuid.UUID(file_id)).first()
+        assert idx is not None
+        assert idx.status == SearchIndexStatus.INDEXED.value
+        assert "TREASURY" in (idx.extracted_text or "").upper()
+
+        srch = client.get("/api/v1/search?q=TREASURY DIRECTIVE", headers=admin_h)
+        assert srch.status_code == 200
+        assert any(item["file_id"] == file_id for item in srch.json()["items"])

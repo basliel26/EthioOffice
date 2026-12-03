@@ -50,6 +50,8 @@ export const LoginPage: React.FC = () => {
           const detail = resp.data?.detail;
           const msg = typeof detail === 'string' ? detail : detail?.message || 'Account is temporarily locked due to failed attempts. Please try again later.';
           setError(msg);
+        } else if (resp?.status && resp.status >= 500) {
+          setError(`Server or database connection error (HTTP ${resp.status}). Please verify PostgreSQL connectivity.`);
         } else {
           const detail = resp?.data?.detail;
           const msg = typeof detail === 'string' ? detail : detail?.message || 'Invalid email or password. Please check your credentials.';

@@ -300,15 +300,11 @@ class SearchService:
         if query and query.strip():
             raw_q = query.strip()
             norm_q = LocalizationService.normalize_amharic(raw_q)
-            # Tokenize words
+            # Tokenize words safely before constructing tsquery
             clean_q = re.sub(r'[^\w\s]', ' ', norm_q).strip()
             terms = [t for t in clean_q.split() if t]
             query_terms = terms if terms else [norm_q]
 
-            tsquery_str = " & ".join(f"{t}:*" for t in terms) if terms else norm_q
-
-            # Full-text vector match OR Trigram match on name OR Trigram match on text OR ILIKE
-            ft_match = FileSearchIndex.search_vector.op("@@")(func.to_tsquery('simple', tsquery_str))
             name_ilike = FileItem.name.ilike(f"%{raw_q}%")
             norm_name_ilike = FileSearchIndex.file_name.ilike(f"%{norm_q}%")
             norm_text_ilike = FileSearchIndex.normalized_text.ilike(f"%{norm_q}%")
@@ -325,17 +321,24 @@ class SearchService:
             trgm_name = func.similarity(func.coalesce(FileSearchIndex.file_name, FileItem.name), norm_q) > 0.12
             trgm_text = func.similarity(func.coalesce(FileSearchIndex.normalized_text, ''), norm_q) > 0.08
 
-            match_clauses = [ft_match, name_ilike, norm_name_ilike, norm_text_ilike, trgm_name, trgm_text]
+            match_clauses = [name_ilike, norm_name_ilike, norm_text_ilike, trgm_name, trgm_text]
+            if terms:
+                tsquery_str = " & ".join(f"{t}:*" for t in terms)
+                ft_match = FileSearchIndex.search_vector.op("@@")(func.to_tsquery('simple', tsquery_str))
+                match_clauses.insert(0, ft_match)
+                score_expr = (
+                    func.coalesce(func.ts_rank_cd(FileSearchIndex.search_vector, func.to_tsquery('simple', tsquery_str)), 0.0) * 3.0 +
+                    func.coalesce(func.similarity(func.coalesce(FileSearchIndex.file_name, FileItem.name), norm_q), 0.0) * 2.0
+                )
+            else:
+                score_expr = func.coalesce(
+                    func.similarity(func.coalesce(FileSearchIndex.file_name, FileItem.name), norm_q), 0.0
+                ) * 2.0
+
             if term_matches:
                 match_clauses.extend(term_matches)
 
             base_query = base_query.filter(or_(*match_clauses))
-
-            # Relevance Score expression
-            score_expr = (
-                func.coalesce(func.ts_rank_cd(FileSearchIndex.search_vector, func.to_tsquery('simple', tsquery_str)), 0.0) * 3.0 +
-                func.coalesce(func.similarity(func.coalesce(FileSearchIndex.file_name, FileItem.name), norm_q), 0.0) * 2.0
-            )
 
         # Filters
         if file_type:
@@ -370,6 +373,17 @@ class SearchService:
                         FileItem.mime_type.ilike("%excel%"),
                         FileItem.mime_type.ilike("%spreadsheet%"),
                         FileItem.mime_type.ilike("%csv%"),
+                    )
+                )
+            elif ft == "presentation":
+                base_query = base_query.filter(
+                    FileItem.is_folder == False,
+                    or_(
+                        FileItem.name.ilike("%.pptx"),
+                        FileItem.name.ilike("%.ppt"),
+                        FileItem.name.ilike("%.odp"),
+                        FileItem.mime_type.ilike("%presentation%"),
+                        FileItem.mime_type.ilike("%powerpoint%"),
                     )
                 )
             elif ft == "text":
@@ -610,24 +624,40 @@ class SearchService:
             FileItem.is_deleted == False,
         ).scalar() or 0
 
-        indexed = db.query(func.count(FileSearchIndex.file_id)).filter(
+        indexed = db.query(func.count(FileSearchIndex.file_id)).join(
+            FileItem, FileSearchIndex.file_id == FileItem.id
+        ).filter(
             FileSearchIndex.organization_id == user.organization_id,
+            FileItem.is_folder == False,
+            FileItem.is_deleted == False,
             FileSearchIndex.status == SearchIndexStatus.INDEXED.value,
         ).scalar() or 0
 
-        failed = db.query(func.count(FileSearchIndex.file_id)).filter(
+        failed = db.query(func.count(FileSearchIndex.file_id)).join(
+            FileItem, FileSearchIndex.file_id == FileItem.id
+        ).filter(
             FileSearchIndex.organization_id == user.organization_id,
+            FileItem.is_folder == False,
+            FileItem.is_deleted == False,
             FileSearchIndex.status == SearchIndexStatus.FAILED.value,
         ).scalar() or 0
 
         pending = max(0, total - (indexed + failed))
 
-        chars = db.query(func.coalesce(func.sum(FileSearchIndex.character_count), 0)).filter(
+        chars = db.query(func.coalesce(func.sum(FileSearchIndex.character_count), 0)).join(
+            FileItem, FileSearchIndex.file_id == FileItem.id
+        ).filter(
             FileSearchIndex.organization_id == user.organization_id,
+            FileItem.is_folder == False,
+            FileItem.is_deleted == False,
         ).scalar() or 0
 
-        words = db.query(func.coalesce(func.sum(FileSearchIndex.word_count), 0)).filter(
+        words = db.query(func.coalesce(func.sum(FileSearchIndex.word_count), 0)).join(
+            FileItem, FileSearchIndex.file_id == FileItem.id
+        ).filter(
             FileSearchIndex.organization_id == user.organization_id,
+            FileItem.is_folder == False,
+            FileItem.is_deleted == False,
         ).scalar() or 0
 
         return SearchStatsResponse(
@@ -676,11 +706,16 @@ class SearchService:
                     "reference_number": l.reference_number,
                     "direction": l.direction.value,
                     "status": l.status.value,
+                    "urgency": l.urgency.value,
+                    "confidentiality": l.confidentiality.value,
+                    "department_name": l.department_name,
                     "subject": l.subject,
                     "sender_entity": l.sender_entity,
                     "recipient_entity": l.recipient_entity,
                     "date_ec": l.date_ec,
                     "date_gc": l.date_gc.isoformat(),
+                    "due_date_gc": l.due_date_gc.isoformat() if l.due_date_gc else None,
+                    "is_overdue": l.is_overdue,
                 }
                 for l in letters_resp
             ]
