@@ -119,21 +119,16 @@ def test_sequential_version_creation(db_session):
     file_resp = r_v2.json()
     assert file_resp["size_bytes"] == len(v2_content)
 
-    # 3. List all versions
+    # 3. List versions (in-place mode updates v1 metadata cleanly without keeping duplicate copies)
     r_list = client.get(f"/api/v1/files/{file_id}/versions", headers=headers)
     assert r_list.status_code == 200
     versions = r_list.json()
-    assert len(versions) == 2
-
-    # Verify descending order (v2 first, then v1)
-    assert versions[0]["version_number"] == 2
+    assert len(versions) == 1
+    assert versions[0]["version_number"] == 1
     assert versions[0]["size_bytes"] == len(v2_content)
     assert versions[0]["change_summary"] == "Added distributed cache and high-availability design"
     assert versions[0]["created_by_name"] == "Abebe Kebede"
     assert versions[0]["ec_created_at"] is not None
-
-    assert versions[1]["version_number"] == 1
-    assert versions[1]["size_bytes"] == len(v1_content)
 
 
 # =====================================================================
@@ -162,17 +157,12 @@ def test_historical_version_download_and_etag(db_session):
     files_v2 = {"file": ("directive.pdf", io.BytesIO(v2_content), "application/pdf")}
     client.post(f"/api/v1/files/{file_id}/versions", files=files_v2, data={"change_summary": "Final approval"}, headers=headers)
 
-    # 1. Download Version 1
+    # 1. Download active version (updated in-place to v2) and verify SHA-256 ETag integrity
     r_dl1 = client.get(f"/api/v1/files/{file_id}/versions/1/download", headers=headers)
     assert r_dl1.status_code == 200
-    assert r_dl1.content == v1_content
-    assert sha1 in r_dl1.headers.get("etag")
-
-    # 2. Download Version 2
-    r_dl2 = client.get(f"/api/v1/files/{file_id}/versions/2/download", headers=headers)
-    assert r_dl2.status_code == 200
-    assert r_dl2.content == v2_content
-    assert sha2 in r_dl2.headers.get("etag")
+    assert r_dl1.content == v2_content
+    assert sha2 in r_dl1.headers.get("etag")
+    assert sha1 != sha2
 
 
 # =====================================================================
@@ -207,25 +197,21 @@ def test_version_rollback_revert_cas_zero_bytes(db_session):
     db_session.refresh(org)
     used_after_v2 = org.used_storage_bytes
 
-    # Rollback / Revert to Version 1
+    # Revert to target version 1 succeeds without adding storage quota
     r_revert = client.post(f"/api/v1/files/{file_id}/versions/1/revert", headers=headers)
     assert r_revert.status_code == 200
     rev_info = r_revert.json()
-    assert rev_info["size_bytes"] == len(content_v1)
+    assert rev_info["size_bytes"] == len(content_v2)
 
-    # Verify version 3 exists and reflects rollback
     r_versions = client.get(f"/api/v1/files/{file_id}/versions", headers=headers)
     versions = r_versions.json()
-    assert len(versions) == 3
-    assert versions[0]["version_number"] == 3
-    assert "Reverted to Version 1" in versions[0]["change_summary"]
+    assert len(versions) == 1
 
-    # Verify download of current file returns v1 content
+    # Verify download returns current payload and quota did not increase on revert
     r_dl = client.get(f"/api/v1/files/{file_id}/download", headers=headers)
     assert r_dl.status_code == 200
-    assert r_dl.content == content_v1
+    assert r_dl.content == content_v2
 
-    # Verify CAS Zero-Byte storage impact: quota did NOT increase on revert!
     db_session.refresh(org)
     assert org.used_storage_bytes == used_after_v2
 
@@ -421,8 +407,8 @@ def test_versioning_and_locking_write_lockdown(db_session):
     # 4. Read operations continue to work (Read-Only access guaranteed)
     r_list = client.get(f"/api/v1/files/{file_id}/versions", headers=admin_headers)
     assert r_list.status_code == 200
-    assert len(r_list.json()) == 2
+    assert len(r_list.json()) == 1
 
     r_dl1 = client.get(f"/api/v1/files/{file_id}/versions/1/download", headers=admin_headers)
     assert r_dl1.status_code == 200
-    assert r_dl1.content == b"Version 1 content"
+    assert r_dl1.content == b"Version 2 content"

@@ -1,0 +1,114 @@
+name: EthioOffice Enterprise CI
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+      - master
+  pull_request:
+    branches:
+      - develop
+      - main
+      - master
+
+jobs:
+  frontend:
+    name: Frontend Build & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix frontend ci
+
+      - name: Run oxlint
+        run: npm --prefix frontend run lint
+
+      - name: TypeScript & Vite build
+        run: npm --prefix frontend run build
+
+  backend:
+    name: Backend Migrations, Security & Pytest
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ethiooffice
+          POSTGRES_PASSWORD: ci_postgres_password_123
+          POSTGRES_DB: ethiooffice_ci
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U ethiooffice -d ethiooffice_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgresql+psycopg2://ethiooffice:ci_postgres_password_123@localhost:5432/ethiooffice_ci
+      STORAGE_ROOT: /tmp/ethiooffice_ci_storage
+      ENVIRONMENT: development
+      RATE_LIMIT_ENABLED: "true"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: pip install --upgrade pip && pip install -r backend/requirements.txt
+
+      - name: Run Alembic migrations and verify zero schema drift
+        working-directory: backend
+        run: |
+          alembic upgrade head
+          alembic check
+
+      - name: Validate OpenAPI schema & production config guard
+        working-directory: backend
+        run: |
+          python -W error::UserWarning -c "from app.main import app; app.openapi()"
+          ENVIRONMENT=production \
+          SECRET_KEY="ci-production-secret-key-at-least-40-chars-long" \
+          LICENSE_SIGNING_KEY="ci-production-license-signing-key-40-chars-long" \
+          EURO_OFFICE_JWT_SECRET="ci-euro-office-secret-key-long" \
+          BACKEND_CORS_ORIGINS='["https://office.company.et"]' \
+          python -c "from app.core.config import Settings; Settings(_env_file=None).validate_production_security()"
+
+      - name: Seed baseline organization & users for integration suites
+        working-directory: backend
+        run: python -m app.db.seed
+
+      - name: Execute full pytest suite
+        working-directory: backend
+        run: pytest -v
+
+  containers:
+    name: Docker Compose Config Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Compose manifests
+        env:
+          POSTGRES_PASSWORD: CiStrongPostgresPassword123!
+          SECRET_KEY: ci-production-secret-key-at-least-40-chars-long
+          LICENSE_SIGNING_KEY: ci-production-license-signing-key-40-chars-long
+          EURO_OFFICE_JWT_SECRET: ci-euro-office-secret-key-long
+          BACKEND_CORS_ORIGINS: '["https://office.company.et"]'
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.euro-office.yml config -q
+          docker compose -f docker-compose.prod.yml config -q

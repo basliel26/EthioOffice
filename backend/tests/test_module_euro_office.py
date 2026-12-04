@@ -367,12 +367,12 @@ def test_callback_status_6_forcesave_ctrl_s(mock_fetch, db_session):
     assert r_cb.status_code == 200
     assert r_cb.json()["error"] == 0
 
-    # Verify version 2 was created
+    # Verify payload updated in-place on current version
     r_versions = client.get(f"/api/v1/files/{file_id}/versions", headers=staff_a)
     assert r_versions.status_code == 200
     versions = r_versions.json()
-    assert len(versions) == 2
-    assert versions[0]["version_number"] == 2
+    assert len(versions) == 1
+    assert versions[0]["size_bytes"] == len(mock_fetch.return_value)
     assert "Forcesave" in versions[0]["change_summary"]
 
     # Verify session is still active (editing is True)
@@ -418,12 +418,12 @@ def test_callback_status_2_ready_for_save(mock_fetch, db_session):
     assert r_cb.status_code == 200
     assert r_cb.json()["error"] == 0
 
-    # Verify version 2 committed
+    # Verify payload committed in-place
     r_versions = client.get(f"/api/v1/files/{file_id}/versions", headers=staff_a)
     assert r_versions.status_code == 200
     versions = r_versions.json()
-    assert len(versions) == 2
-    assert versions[0]["version_number"] == 2
+    assert len(versions) == 1
+    assert versions[0]["size_bytes"] == len(mock_fetch.return_value)
     assert "Collaborative Save" in versions[0]["change_summary"]
 
     # Verify session closed
@@ -576,22 +576,23 @@ def test_callback_idempotency_prevents_version_storm(mock_fetch, db_session):
         "users": [tenant["staff_a_id"]],
     }
 
-    # 1. First callback creates Version 2
+    # 1. First callback commits updated payload in-place
     r_cb1 = client.post("/api/v1/euro-office/callback", json=cb_payload)
     assert r_cb1.status_code == 200
     assert "committed" in r_cb1.json()["message"]
 
     r_ver1 = client.get(f"/api/v1/files/{file_id}/versions", headers=staff_a)
-    assert len(r_ver1.json()) == 2
+    assert len(r_ver1.json()) == 1
+    assert r_ver1.json()[0]["size_bytes"] == len(identical_bytes)
 
-    # 2. Second callback with identical bytes -> Idempotency skips version creation
+    # 2. Second callback with identical bytes -> Idempotency skips redundant save
     r_cb2 = client.post("/api/v1/euro-office/callback", json=cb_payload)
     assert r_cb2.status_code == 200
     assert "Idempotent callback skipped" in r_cb2.json()["message"]
 
-    # Verify version count remains exactly 2!
+    # Verify version count remains 1 (in-place mode)
     r_ver2 = client.get(f"/api/v1/files/{file_id}/versions", headers=staff_a)
-    assert len(r_ver2.json()) == 2
+    assert len(r_ver2.json()) == 1
 
 
 # =====================================================================

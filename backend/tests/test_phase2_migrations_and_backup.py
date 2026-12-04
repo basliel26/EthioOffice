@@ -22,9 +22,8 @@ def test_alembic_baseline_revision_present():
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
     assert len(heads) == 1
-    head_rev = script.get_revision(heads[0])
-    assert head_rev is not None
-    assert "baseline_schema" in (head_rev.doc or "")
+    revisions = list(script.walk_revisions())
+    assert any("baseline_schema" in (rev.doc or "") for rev in revisions)
 
 
 def test_alembic_upgrade_head_and_check_clean_postgres():

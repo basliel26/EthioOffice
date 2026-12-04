@@ -27,12 +27,19 @@ def staff_headers():
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_public_tenant_branding_resolution():
+@pytest.fixture
+def org_slug():
+    r = client.post("/api/v1/auth/login", json={"email": "admin@abyssinia.et", "password": "Admin123!"})
+    assert r.status_code == 200
+    return r.json()["user"]["organization"]["slug"]
+
+
+def test_public_tenant_branding_resolution(org_slug):
     # Public resolution without token
-    r = client.get("/api/v1/organizations/branding/abyssinia")
+    r = client.get(f"/api/v1/organizations/branding/{org_slug}")
     assert r.status_code == 200
     data = r.json()
-    assert data["slug"] == "abyssinia"
+    assert data["slug"] == org_slug
     assert "theme_color" in data
     assert data["is_active"] is True
     assert data["status"] == "ACTIVE"
@@ -42,12 +49,15 @@ def test_public_tenant_branding_resolution():
     assert r_ghost.status_code == 404
 
 
-def test_organization_profile_and_update(admin_headers, staff_headers):
+def test_organization_profile_and_update(admin_headers, staff_headers, org_slug):
     # 1. Staff can view profile
     r = client.get("/api/v1/organizations/profile", headers=staff_headers)
     assert r.status_code == 200
     data = r.json()
-    assert data["slug"] == "abyssinia"
+    assert data["slug"] == org_slug
+    orig_name = data["name"]
+    orig_tin = data.get("tin_number")
+    orig_color = data["theme_color"]
 
     # 2. Staff cannot update profile (Forbidden)
     staff_update = client.patch(
@@ -57,20 +67,26 @@ def test_organization_profile_and_update(admin_headers, staff_headers):
     )
     assert staff_update.status_code == 403
 
-    # 3. Admin can update profile with valid Ethiopian TIN
-    admin_update = client.patch(
-        "/api/v1/organizations/profile",
-        json={
-            "name": "አቢሲንያ ኮሜርሻል ኃ/የተ/የግ/ማ",
-            "tin_number": "0099887766",
-            "theme_color": "#047857"
-        },
-        headers=admin_headers
-    )
-    assert admin_update.status_code == 200
-    updated_data = admin_update.json()
-    assert updated_data["tin_number"] == "0099887766"
-    assert updated_data["theme_color"] == "#047857"
+    # 3. Admin can update profile with valid Ethiopian TIN (and restore original metadata afterwards)
+    try:
+        admin_update = client.patch(
+            "/api/v1/organizations/profile",
+            json={
+                "name": "አቢሲንያ ኮሜርሻል ኃ/የተ/የግ/ማ",
+                "tin_number": "0099887766",
+                "theme_color": "#047857"
+            },
+            headers=admin_headers
+        )
+        assert admin_update.status_code == 200
+        updated_data = admin_update.json()
+        assert updated_data["tin_number"] == "0099887766"
+        assert updated_data["theme_color"] == "#047857"
+    finally:
+        restore_payload = {"name": orig_name, "theme_color": orig_color}
+        if orig_tin:
+            restore_payload["tin_number"] = orig_tin
+        client.patch("/api/v1/organizations/profile", json=restore_payload, headers=admin_headers)
 
 
 def test_tin_and_theme_color_validation(admin_headers):
@@ -130,7 +146,7 @@ def test_hierarchical_nested_departments(admin_headers):
     assert depts[parent_id]["subdepartment_count"] >= 1
 
 
-def test_department_storage_quota_enforcement(admin_headers):
+def test_department_storage_quota_enforcement(admin_headers, org_slug):
     suffix = uuid.uuid4().hex[:4].upper()
     
     # Create dept with 5 GB quota
@@ -149,7 +165,7 @@ def test_department_storage_quota_enforcement(admin_headers):
     # Check that requesting 6 GB fails on department quota
     db = SessionLocal()
     try:
-        org = db.query(Organization).filter_by(slug="abyssinia").first()
+        org = db.query(Organization).filter_by(slug=org_slug).first()
         oversized_bytes = int(6 * (1024 ** 3))  # 6 GB
         with pytest.raises(StorageQuotaExceededError):
             TenantService.check_storage_budget(db, org.id, oversized_bytes, dept_id=dept_id)
@@ -194,17 +210,37 @@ def test_1click_enterprise_tenant_provisioning():
     assert "OPS" in dept_codes
 
 
-def test_tenant_suspension_lifecycle(admin_headers):
+def test_tenant_suspension_lifecycle():
+    slug = f"susp-{uuid.uuid4().hex[:6]}"
+    admin_email = f"admin@{slug}.et"
+    admin_pass = "SuspendPass2026!"
+
+    prov = client.post(
+        "/api/v1/organizations/provision",
+        json={
+            "organization_name": "Suspension Lifecycle Org",
+            "slug": slug,
+            "tin_number": "0055443322",
+            "admin_email": admin_email,
+            "admin_full_name": "Suspension Admin",
+            "admin_password": admin_pass,
+            "storage_limit_gb": 50.0,
+            "max_users": 10,
+        },
+    )
+    assert prov.status_code == 201
+
     db = SessionLocal()
     try:
-        org = db.query(Organization).filter_by(slug="abyssinia").first()
-        
+        org = db.query(Organization).filter_by(slug=slug).first()
+        assert org is not None
+
         # 1. Suspend the organization
         org.status = OrganizationStatus.SUSPENDED
         db.commit()
 
         # 2. Verify login is blocked with suspension message
-        r_blocked = client.post("/api/v1/auth/login", json={"email": "admin@abyssinia.et", "password": "Admin123!"})
+        r_blocked = client.post("/api/v1/auth/login", json={"email": admin_email, "password": admin_pass})
         assert r_blocked.status_code == 401
         assert "ታግዷል" in r_blocked.json()["detail"] or "suspended" in r_blocked.json()["detail"].lower()
 
@@ -213,8 +249,11 @@ def test_tenant_suspension_lifecycle(admin_headers):
         db.commit()
 
         # 4. Verify login succeeds again
-        r_active = client.post("/api/v1/auth/login", json={"email": "admin@abyssinia.et", "password": "Admin123!"})
+        r_active = client.post("/api/v1/auth/login", json={"email": admin_email, "password": admin_pass})
         assert r_active.status_code == 200
-
     finally:
+        org = db.query(Organization).filter_by(slug=slug).first()
+        if org:
+            db.delete(org)
+            db.commit()
         db.close()
