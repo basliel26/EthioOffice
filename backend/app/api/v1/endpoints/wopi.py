@@ -16,7 +16,11 @@ from app.core.database import get_db
 from app.models.file import FileItem, FileVersion
 from app.models.user import User
 from app.models.share import SharePermission
-from app.services.storage_service import StorageService, storage_provider
+from app.services.storage_service import (
+    StorageService,
+    storage_provider,
+    build_storage_file_response,
+)
 from app.services.share_service import ShareService
 from app.services.version_service import VersionService
 
@@ -235,8 +239,8 @@ def get_file_content(
         "X-WOPI-ItemVersion": cur_v.checksum_sha256[:16],
     }
 
-    return FileResponse(
-        path=full_path,
+    return build_storage_file_response(
+        file_path=full_path,
         media_type=file_item.mime_type or "application/octet-stream",
         headers=headers,
     )

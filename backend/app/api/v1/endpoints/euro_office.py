@@ -14,6 +14,7 @@ from app.models.file import FileItem, FileVersion
 from app.services.storage_service import (
     StorageService,
     storage_provider,
+    build_storage_file_response,
     FileItemNotFoundError,
     DriveAccessDeniedError,
 )
@@ -143,8 +144,8 @@ def download_document_for_euro_office(
         "Accept-Ranges": "bytes",
     }
 
-    return FileResponse(
-        path=full_path,
+    return build_storage_file_response(
+        file_path=full_path,
         media_type=file_item.mime_type or "application/octet-stream",
         headers=response_headers,
     )

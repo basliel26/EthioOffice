@@ -5,6 +5,7 @@ import pypdf
 import docx
 import openpyxl
 from pptx import Presentation
+from app.core.file_security import read_file_bytes_transparent
 from app.services.ocr_service import OcrService
 
 
@@ -29,8 +30,7 @@ class TextExtractor:
         ext = os.path.splitext(file_path)[1].lower()
 
         try:
-            with open(file_path, "rb") as f:
-                content_bytes = f.read()
+            content_bytes = read_file_bytes_transparent(file_path)
 
             return cls.extract_from_bytes(content_bytes, ext, mime_type)
         except Exception as e:

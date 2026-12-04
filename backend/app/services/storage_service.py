@@ -5,16 +5,26 @@ hierarchical breadcrumb path resolution, cycle-safe directory moves, and cascadi
 """
 
 import os
+import io
 import abc
 import uuid
 import hashlib
 from datetime import datetime, timezone
-from typing import Optional, List, Tuple, BinaryIO, Set
+from typing import Optional, List, Tuple, BinaryIO, Set, Iterator
 from collections import deque
+from fastapi.responses import FileResponse, StreamingResponse, Response
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, func
 
 from app.core.config import settings
+from app.core.file_security import (
+    encrypt_chunked_file,
+    inspect_file_content,
+    is_encrypted_payload,
+    iter_decrypted_file_chunks,
+    read_file_bytes_transparent,
+    scan_chunks_with_clamav,
+)
 from app.models.organization import Organization
 from app.models.file import FileItem, FileVersion, DriveType
 from app.models.lock import FileLock
@@ -161,16 +171,42 @@ class LocalStorageProvider(StorageProvider):
 
         sha256 = hashlib.sha256()
         bytes_written = 0
+        inspected_head = False
 
-        # Memory-capped 64KB streaming buffer
-        with open(temp_path, "wb") as f_out:
+        def _plain_chunk_generator() -> Iterator[bytes]:
+            nonlocal bytes_written, inspected_head
             while True:
                 chunk = stream.read(64 * 1024)
                 if not chunk:
                     break
+                if not inspected_head:
+                    inspected_head = True
+                    violation = inspect_file_content(filename, chunk[:4096])
+                    if violation:
+                        raise SecurityViolationError(violation)
                 sha256.update(chunk)
-                f_out.write(chunk)
                 bytes_written += len(chunk)
+                yield chunk
+
+        try:
+            enc_key = (settings.STORAGE_ENCRYPTION_KEY or "").strip() or None
+            if enc_key:
+                encrypt_chunked_file(_plain_chunk_generator(), temp_path, enc_key)
+            else:
+                with open(temp_path, "wb") as f_out:
+                    for chunk in _plain_chunk_generator():
+                        f_out.write(chunk)
+
+            if settings.CLAMAV_ENABLED:
+                is_clean, detail = scan_chunks_with_clamav(
+                    iter_decrypted_file_chunks(temp_path, enc_key)
+                )
+                if not is_clean:
+                    raise SecurityViolationError(f"Malware scan blocked upload ({detail})")
+        except Exception:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            raise
 
         checksum = sha256.hexdigest()
         ext = os.path.splitext(filename)[1].lower()
@@ -185,7 +221,29 @@ class LocalStorageProvider(StorageProvider):
         full_path = self.get_full_path(rel_storage_path)
         if not os.path.exists(full_path):
             raise FilePayloadMissingError("Physical file missing on server disk")
+        if is_encrypted_payload(full_path):
+            return io.BytesIO(read_file_bytes_transparent(full_path))
         return open(full_path, "rb")
+
+    def iter_decrypted_chunks(self, full_or_rel_path: str) -> Iterator[bytes]:
+        full_path = (
+            full_or_rel_path
+            if os.path.isabs(full_or_rel_path)
+            else self.get_full_path(full_or_rel_path)
+        )
+        if not os.path.exists(full_path):
+            raise FilePayloadMissingError("Physical file missing on server disk")
+        return iter_decrypted_file_chunks(full_path, settings.STORAGE_ENCRYPTION_KEY)
+
+    def read_bytes(self, full_or_rel_path: str) -> bytes:
+        full_path = (
+            full_or_rel_path
+            if os.path.isabs(full_or_rel_path)
+            else self.get_full_path(full_or_rel_path)
+        )
+        if not os.path.exists(full_path):
+            raise FilePayloadMissingError("Physical file missing on server disk")
+        return read_file_bytes_transparent(full_path, settings.STORAGE_ENCRYPTION_KEY)
 
     def exists(self, rel_storage_path: str) -> bool:
         return os.path.exists(self.get_full_path(rel_storage_path))
@@ -203,6 +261,30 @@ class LocalStorageProvider(StorageProvider):
 
 # Default provider instance
 storage_provider = LocalStorageProvider(settings.STORAGE_ROOT)
+
+
+def build_storage_file_response(
+    file_path: str,
+    media_type: str,
+    headers: dict,
+) -> Response:
+    """
+    Returns zero-copy FileResponse for unencrypted payloads on disk, or a transparent
+    AES-256-GCM decrypted StreamingResponse when at-rest encryption was used.
+    """
+    if is_encrypted_payload(file_path):
+        stream_headers = dict(headers)
+        stream_headers.pop("Accept-Ranges", None)
+        return StreamingResponse(
+            storage_provider.iter_decrypted_chunks(file_path),
+            media_type=media_type,
+            headers=stream_headers,
+        )
+    return FileResponse(
+        path=file_path,
+        media_type=media_type,
+        headers=headers,
+    )
 
 
 # =====================================================================

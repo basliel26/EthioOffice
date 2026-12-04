@@ -29,6 +29,7 @@ from app.services.share_service import (
 from app.services.storage_service import (
     FilePayloadMissingError,
     SecurityViolationError,
+    build_storage_file_response,
 )
 
 router = APIRouter()
@@ -105,8 +106,8 @@ def download_public_link_file(
             "Accept-Ranges": "bytes",
         }
 
-        return FileResponse(
-            path=full_path,
+        return build_storage_file_response(
+            file_path=full_path,
             media_type=file_item.mime_type or "application/octet-stream",
             headers=response_headers,
         )

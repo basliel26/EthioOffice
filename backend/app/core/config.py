@@ -67,9 +67,15 @@ class Settings(BaseSettings):
             return self.DATABASE_URL
         return f"postgresql+psycopg2://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
     
-    # File Storage
+    # File Storage & Malware / Encryption Hardening
     STORAGE_ROOT: str = "./storage_data"
     MAX_UPLOAD_SIZE_MB: int = 500
+    STORAGE_ENCRYPTION_KEY: Optional[str] = None
+    CLAMAV_ENABLED: bool = False
+    CLAMAV_HOST: str = "127.0.0.1"
+    CLAMAV_PORT: int = 3310
+    CLAMAV_TIMEOUT_SECONDS: int = 10
+    CLAMAV_FAIL_OPEN: bool = False
     
     # Euro-Office / Document Server Integration (100% On-Premise & Offline)
     EURO_OFFICE_URL: str = "http://localhost:80"

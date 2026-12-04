@@ -48,6 +48,7 @@ from app.services.tag_service import (
 from app.services.storage_service import (
     StorageService,
     storage_provider,
+    build_storage_file_response,
     StorageDomainError,
     FileItemNotFoundError,
     FolderCycleError,
@@ -444,8 +445,8 @@ def download_file(
             "Accept-Ranges": "bytes",
         }
 
-        return FileResponse(
-            path=full_path,
+        return build_storage_file_response(
+            file_path=full_path,
             media_type=file_item.mime_type or "application/octet-stream",
             headers=response_headers,
         )
@@ -714,8 +715,8 @@ def download_historical_version(
         db.add(audit)
         db.commit()
 
-        return FileResponse(
-            path=full_path,
+        return build_storage_file_response(
+            file_path=full_path,
             media_type=file_item.mime_type or "application/octet-stream",
             headers=headers,
         )
