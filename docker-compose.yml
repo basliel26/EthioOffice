@@ -13,7 +13,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-ethiooffice}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -29,17 +29,27 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-ethiooffice}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      RUN_MIGRATIONS: ${RUN_MIGRATIONS:-true}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-ethiooffice}
       STORAGE_ROOT: /app/storage_data
       EURO_OFFICE_URL: http://eurooffice:80
       EURO_OFFICE_JWT_SECRET: ${EURO_OFFICE_JWT_SECRET:-euro-office-secret-change-in-production}
+      BACKEND_INTERNAL_URL: http://backend:8000
     ports:
       - "8000:8000"
     volumes:
-      - ./backend:/app
       - backend_storage:/app/storage_data
+      - backend_backups:/app/backups
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
 
-  # EthioOffice React Frontend
+  # EthioOffice React Frontend (Nginx SPA + /api & /euro-office-server proxy)
   frontend:
     build:
       context: ./frontend
@@ -47,9 +57,16 @@ services:
     container_name: ethiooffice_frontend
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "3000:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
   # Euro-Office / ONLYOFFICE Document Server (Simultaneous live editing)
   eurooffice:
@@ -68,9 +85,16 @@ services:
       - eurooffice_data:/var/www/onlyoffice/Data
       - eurooffice_log:/var/log/onlyoffice
       - ./fonts:/usr/share/fonts/truetype/custom
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1/healthcheck"]
+      interval: 20s
+      timeout: 10s
+      start_period: 30s
+      retries: 5
 
 volumes:
   postgres_data:
   backend_storage:
+  backend_backups:
   eurooffice_data:
   eurooffice_log:
