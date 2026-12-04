@@ -357,6 +357,23 @@ export const AdminUsersPage: React.FC = () => {
     }
   };
 
+  const handleResetUserMfa = async () => {
+    if (!selectedUser) return;
+    setEditError('');
+    setIsSavingEdit(true);
+    try {
+      await authApi.resetUserMfa(selectedUser.id);
+      setSelectedUser((prev) => (prev ? { ...prev, mfa_enabled: false } : prev));
+      setUserSessions([]);
+      setBanner({ type: 'success', text: `Reset 2FA device registration for ${selectedUser.full_name}.` });
+      await loadDirectoryData();
+    } catch (err) {
+      setEditError(getApiErrorMessage(err, 'Failed to reset user 2FA.'));
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
   const lockedCount = users.filter((u) => u.is_locked).length;
   const inactiveCount = users.filter((u) => !u.is_active).length;
   const activeCount = users.filter((u) => u.is_active && !u.is_locked).length;
@@ -513,6 +530,11 @@ export const AdminUsersPage: React.FC = () => {
                               <span className="text-sm font-semibold text-slate-900 truncate">
                                 {u.full_name}
                               </span>
+                              {u.mfa_enabled && (
+                                <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[12px] font-medium text-slate-700">
+                                  2FA
+                                </span>
+                              )}
                               {isSelf && (
                                 <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[12px] font-medium text-slate-600">
                                   You
@@ -1031,7 +1053,20 @@ export const AdminUsersPage: React.FC = () => {
               />
             </div>
 
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-between items-center gap-2">
+              {selectedUser?.mfa_enabled ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  onClick={handleResetUserMfa}
+                  disabled={isSavingEdit}
+                >
+                  Reset 2FA Device
+                </Button>
+              ) : (
+                <span />
+              )}
               <Button variant="primary" size="sm" type="submit" isLoading={isSavingEdit}>
                 Save Employee Details
               </Button>

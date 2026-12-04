@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { authApi, calendarApi, notificationsApi } from '../api/client';
-import type { UserProfile, CalendarTodayResponse } from '../api/types';
+import type { UserProfile, CalendarTodayResponse, LoginResponse } from '../api/types';
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -9,6 +9,7 @@ interface AuthContextType {
   calendarInfo: CalendarTodayResponse | null;
   unreadCount: number;
   login: (email: string, pass: string) => Promise<UserProfile>;
+  completeMfaLogin: (mfaToken: string, code: string) => Promise<UserProfile>;
   logout: () => void;
   updateUser: (updated: UserProfile) => void;
   refreshUnreadCount: () => Promise<void>;
@@ -73,8 +74,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     init();
   }, [token]);
 
-  const login = async (email: string, pass: string): Promise<UserProfile> => {
-    const res = await authApi.login(email, pass);
+  const applyAuthSession = async (res: LoginResponse): Promise<UserProfile> => {
     setUser(res.user);
     setToken(res.access_token);
     try {
@@ -84,6 +84,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // ignore
     }
     return res.user;
+  };
+
+  const login = async (email: string, pass: string): Promise<UserProfile> => {
+    const res = await authApi.login(email, pass);
+    return applyAuthSession(res);
+  };
+
+  const completeMfaLogin = async (mfaToken: string, code: string): Promise<UserProfile> => {
+    const res = await authApi.verifyMfaLogin(mfaToken, code);
+    return applyAuthSession(res);
   };
 
   const logout = () => {
@@ -106,6 +116,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         calendarInfo,
         unreadCount,
         login,
+        completeMfaLogin,
         logout,
         updateUser,
         refreshUnreadCount,

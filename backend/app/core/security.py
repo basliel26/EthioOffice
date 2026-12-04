@@ -48,9 +48,39 @@ def create_access_token(
 
 
 def decode_access_token(token: str) -> Optional[dict]:
-    """Decodes and validates a JWT token."""
+    """Decodes and validates a JWT access token (rejecting pre-auth MFA challenge tokens)."""
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("purpose") == "mfa_challenge":
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def create_mfa_challenge_token(
+    subject: Union[str, Any],
+    organization_id: Union[str, Any],
+    expires_minutes: int = 5,
+) -> str:
+    """Creates a short-lived signed token for the second step of TOTP verification."""
+    now = datetime.now(timezone.utc)
+    to_encode = {
+        "sub": str(subject),
+        "org_id": str(organization_id),
+        "purpose": "mfa_challenge",
+        "iat": now,
+        "exp": now + timedelta(minutes=expires_minutes),
+    }
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
+
+
+def decode_mfa_challenge_token(token: str) -> Optional[dict]:
+    """Decodes and verifies a short-lived pre-auth MFA challenge token."""
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("purpose") != "mfa_challenge":
+            return None
         return payload
     except Exception:
         return None

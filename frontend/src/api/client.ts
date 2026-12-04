@@ -52,6 +52,13 @@ import type {
   AdminUserUpdatePayload,
   DepartmentCreatePayload,
   DepartmentUpdatePayload,
+  MfaStatusInfo,
+  MfaSetupInfo,
+  MfaConfirmResult,
+  DirectoryConfigInfo,
+  DirectoryConfigUpsertPayload,
+  DirectoryTestResult,
+  DirectorySyncResult,
 } from './types';
 
 export const api = axios.create({
@@ -91,6 +98,39 @@ export const authApi = {
     const res = await api.post<LoginResponse>('/auth/login', { email, password });
     localStorage.setItem('ethiooffice_token', res.data.access_token);
     localStorage.setItem('ethiooffice_user', JSON.stringify(res.data.user));
+    return res.data;
+  },
+  verifyMfaLogin: async (mfa_token: string, code: string): Promise<LoginResponse> => {
+    const res = await api.post<LoginResponse>('/auth/mfa/verify', { mfa_token, code });
+    localStorage.setItem('ethiooffice_token', res.data.access_token);
+    localStorage.setItem('ethiooffice_user', JSON.stringify(res.data.user));
+    return res.data;
+  },
+  getMfaStatus: async (): Promise<MfaStatusInfo> => {
+    const res = await api.get<MfaStatusInfo>('/auth/mfa/status');
+    return res.data;
+  },
+  beginMfaSetup: async (): Promise<MfaSetupInfo> => {
+    const res = await api.post<MfaSetupInfo>('/auth/mfa/setup');
+    return res.data;
+  },
+  confirmMfaSetup: async (code: string): Promise<MfaConfirmResult> => {
+    const res = await api.post<MfaConfirmResult>('/auth/mfa/confirm', { code });
+    return res.data;
+  },
+  disableMfa: async (current_password: string, code: string): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>('/auth/mfa/disable', { current_password, code });
+    return res.data;
+  },
+  regenerateBackupCodes: async (current_password: string, code: string): Promise<MfaConfirmResult> => {
+    const res = await api.post<MfaConfirmResult>('/auth/mfa/recovery-codes/regenerate', {
+      current_password,
+      code,
+    });
+    return res.data;
+  },
+  resetUserMfa: async (userId: string): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>(`/auth/users/${userId}/reset-mfa`);
     return res.data;
   },
   getMe: async (): Promise<UserProfile> => {
@@ -928,6 +968,25 @@ export const licensesApi = {
   },
   generate: async (payload: LicenseGeneratePayload): Promise<LicenseGeneratedInfo> => {
     const res = await api.post<LicenseGeneratedInfo>('/licenses/generate', payload);
+    return res.data;
+  },
+};
+
+export const directoryApi = {
+  getConfig: async (): Promise<DirectoryConfigInfo> => {
+    const res = await api.get<DirectoryConfigInfo>('/directory/config');
+    return res.data;
+  },
+  saveConfig: async (payload: DirectoryConfigUpsertPayload): Promise<DirectoryConfigInfo> => {
+    const res = await api.put<DirectoryConfigInfo>('/directory/config', payload);
+    return res.data;
+  },
+  testConnection: async (): Promise<DirectoryTestResult> => {
+    const res = await api.post<DirectoryTestResult>('/directory/test-connection');
+    return res.data;
+  },
+  runSync: async (dry_run: boolean = false): Promise<DirectorySyncResult> => {
+    const res = await api.post<DirectorySyncResult>('/directory/sync', { dry_run });
     return res.data;
   },
 };

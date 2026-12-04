@@ -11,6 +11,7 @@ from app.services.iam_service import (
     PasswordValidationError,
     AccountLockedError,
     IPAccessRestrictedError,
+    MFARequiredError,
 )
 from app.core.licensing import evaluate_license_lifecycle, LicenseStatus
 from app.services.capability_service import SeatLimitExceededError, LicenseReadOnlyLockdownError
@@ -23,6 +24,12 @@ from app.schemas.iam import (
     CreateUserRequest,
     UpdateUserRoleRequest,
     AdminUserUpdateRequest,
+    MfaChallengeVerifyRequest,
+    MfaStatusResponse,
+    MfaSetupResponse,
+    MfaConfirmRequest,
+    MfaConfirmResponse,
+    MfaActionWithPasswordRequest,
 )
 from app.schemas.auth import (
     UserResponse,
@@ -55,6 +62,7 @@ def build_user_response(user: User) -> UserResponse:
         "logo_url": user.organization.logo_url,
         "theme_color": user.organization.theme_color,
         "allowed_ip_ranges": user.organization.allowed_ip_ranges,
+        "mfa_enforced_for_admins": bool(getattr(user.organization, "mfa_enforced_for_admins", False)),
     }
     if user.organization.license:
         lic = user.organization.license
@@ -79,6 +87,7 @@ def build_user_response(user: User) -> UserResponse:
         role=user.role.value if hasattr(user.role, "value") else str(user.role),
         is_active=user.is_active,
         is_locked=user.is_locked,
+        mfa_enabled=bool(getattr(user, "mfa_enabled", False)),
         avatar_url=user.avatar_url,
         organization=org_summary,
         departments=dept_summaries,
@@ -108,7 +117,13 @@ def login(
             email=payload.email,
             password=payload.password,
             client_ip=client_ip,
-            user_agent=user_agent
+            user_agent=user_agent,
+            mfa_code=payload.mfa_code,
+        )
+    except MFARequiredError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "MFA_REQUIRED", "mfa_token": e.mfa_token, "message": str(e)},
         )
     except AccountLockedError as e:
         raise HTTPException(
@@ -133,6 +148,98 @@ def login(
         token_type="bearer",
         user=build_user_response(user)
     )
+
+
+@router.post("/mfa/verify", response_model=DualTokenResponse)
+def verify_mfa_challenge(
+    payload: MfaChallengeVerifyRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """
+    Complete step 2 of login using a 6-digit TOTP code or one-time backup recovery code.
+    """
+    forwarded = request.headers.get("x-forwarded-for")
+    client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else None)
+    user_agent = request.headers.get("user-agent")
+
+    try:
+        user, access_token, refresh_token = IAMService.verify_mfa_challenge(
+            db=db,
+            mfa_token=payload.mfa_token,
+            code=payload.code,
+            client_ip=client_ip,
+            user_agent=user_agent,
+        )
+        return DualTokenResponse(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            token_type="bearer",
+            user=build_user_response(user),
+        )
+    except AccountLockedError as e:
+        raise HTTPException(status_code=status.HTTP_423_LOCKED, detail={"code": "ACCOUNT_LOCKED", "message": str(e)})
+    except (TokenInvalidError, AuthenticationError) as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+
+
+@router.get("/mfa/status", response_model=MfaStatusResponse)
+def get_mfa_status(current_user: User = Depends(get_current_user)):
+    return MfaStatusResponse(
+        mfa_enabled=bool(current_user.mfa_enabled),
+        mfa_enrolled_at=current_user.mfa_enrolled_at,
+        backup_codes_remaining=len(current_user.mfa_backup_codes_hashes or []),
+        org_requires_admin_mfa=bool(
+            current_user.is_admin and getattr(current_user.organization, "mfa_enforced_for_admins", False)
+        ),
+    )
+
+
+@router.post("/mfa/setup", response_model=MfaSetupResponse)
+def begin_mfa_setup(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return IAMService.begin_mfa_setup(db, current_user)
+
+
+@router.post("/mfa/confirm", response_model=MfaConfirmResponse)
+def confirm_mfa_setup(
+    payload: MfaConfirmRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        codes = IAMService.confirm_mfa_setup(db, current_user, payload.code)
+        return MfaConfirmResponse(mfa_enabled=True, recovery_codes=codes)
+    except AuthenticationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/mfa/disable")
+def disable_mfa(
+    payload: MfaActionWithPasswordRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        IAMService.disable_mfa(db, current_user, payload.current_password, payload.code)
+        return {"message": "Two-factor authentication disabled"}
+    except AuthenticationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/mfa/recovery-codes/regenerate", response_model=MfaConfirmResponse)
+def regenerate_mfa_recovery_codes(
+    payload: MfaActionWithPasswordRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        codes = IAMService.regenerate_backup_codes(db, current_user, payload.current_password, payload.code)
+        return MfaConfirmResponse(mfa_enabled=True, recovery_codes=codes)
+    except AuthenticationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("/refresh")
@@ -408,6 +515,27 @@ def create_organization_user(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except PasswordValidationError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+
+
+@router.post("/users/{user_id}/reset-mfa")
+def admin_reset_user_mfa(
+    user_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    """
+    Administrative MFA reset when an employee loses their authenticator device.
+    """
+    try:
+        IAMService.admin_reset_user_mfa(
+            db=db,
+            org_id=current_admin.organization_id,
+            user_id=user_id,
+            actor=current_admin,
+        )
+        return {"message": "Two-factor authentication reset successfully"}
+    except AuthenticationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("/users/{user_id}/unlock")

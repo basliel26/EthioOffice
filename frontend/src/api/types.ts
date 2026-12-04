@@ -14,6 +14,7 @@ export interface OrganizationSummary {
   logo_url?: string;
   theme_color: string;
   allowed_ip_ranges?: string;
+  mfa_enforced_for_admins?: boolean;
   license_tier?: string;
   license_status?: string;
   days_remaining?: number;
@@ -33,6 +34,7 @@ export interface OrganizationDetail {
   storage_limit_bytes: number;
   used_storage_bytes: number;
   allowed_ip_ranges?: string;
+  mfa_enforced_for_admins?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -44,6 +46,7 @@ export interface OrganizationUpdatePayload {
   theme_color?: string;
   status?: string;
   allowed_ip_ranges?: string;
+  mfa_enforced_for_admins?: boolean;
 }
 
 export interface CreateEmployeePayload {
@@ -128,6 +131,85 @@ export interface AdminUserUpdatePayload {
   is_active?: boolean;
 }
 
+export interface MfaStatusInfo {
+  mfa_enabled: boolean;
+  mfa_enrolled_at?: string;
+  backup_codes_remaining: number;
+  org_requires_admin_mfa: boolean;
+}
+
+export interface MfaSetupInfo {
+  secret: string;
+  otpauth_uri: string;
+  qr_svg_data_uri: string;
+}
+
+export interface MfaConfirmResult {
+  mfa_enabled: boolean;
+  recovery_codes: string[];
+}
+
+export interface DirectoryConfigInfo {
+  id?: string;
+  organization_id: string;
+  configured: boolean;
+  enabled: boolean;
+  server_url: string;
+  use_ssl: boolean;
+  base_dn: string;
+  bind_dn: string;
+  has_bind_password: boolean;
+  user_search_filter: string;
+  email_attribute: string;
+  name_attribute: string;
+  department_attribute: string;
+  default_role: string;
+  last_sync_at?: string;
+  last_sync_status?: string;
+  last_sync_summary?: string;
+  licensed: boolean;
+}
+
+export interface DirectoryConfigUpsertPayload {
+  enabled: boolean;
+  server_url: string;
+  use_ssl: boolean;
+  base_dn: string;
+  bind_dn: string;
+  bind_password?: string;
+  user_search_filter: string;
+  email_attribute: string;
+  name_attribute: string;
+  department_attribute: string;
+  default_role: string;
+}
+
+export interface DirectorySampleUser {
+  dn: string;
+  email: string;
+  full_name: string;
+  department?: string;
+}
+
+export interface DirectoryTestResult {
+  success: boolean;
+  matched_entries: number;
+  message: string;
+  sample_users: DirectorySampleUser[];
+}
+
+export interface DirectorySyncResult {
+  dry_run: boolean;
+  status: string;
+  matched_entries: number;
+  created_count: number;
+  updated_count: number;
+  skipped_count: number;
+  department_assignments: number;
+  errors: string[];
+  synced_at: string;
+}
+
 export interface DepartmentCreatePayload {
   name: string;
   code: string;
@@ -159,6 +241,7 @@ export interface UserProfile {
   role: 'SUPER_ADMIN' | 'ADMIN' | 'MANAGER' | 'STAFF';
   is_active: boolean;
   is_locked: boolean;
+  mfa_enabled?: boolean;
   avatar_url?: string;
   organization: OrganizationSummary;
   departments: DepartmentSummary[];

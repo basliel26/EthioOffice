@@ -69,6 +69,7 @@ def resolve_rate_limit_rule(method: str, path: str) -> Optional[Tuple[str, int]]
     api_prefix = settings.API_V1_STR.rstrip("/")
     exact_rules = {
         f"{api_prefix}/auth/login": ("auth_login", settings.RATE_LIMIT_LOGIN_MAX),
+        f"{api_prefix}/auth/mfa/verify": ("auth_mfa_verify", settings.RATE_LIMIT_LOGIN_MAX),
         f"{api_prefix}/auth/refresh": ("auth_refresh", settings.RATE_LIMIT_LOGIN_MAX),
         f"{api_prefix}/organizations/provision": ("org_provision", settings.RATE_LIMIT_PROVISION_MAX),
     }

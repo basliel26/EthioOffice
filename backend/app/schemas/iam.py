@@ -8,6 +8,7 @@ from app.schemas.auth import UserResponse
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=1)
+    mfa_code: Optional[str] = None
 
 
 class RefreshTokenRequest(BaseModel):
@@ -45,6 +46,38 @@ class AdminUserUpdateRequest(BaseModel):
     full_name: Optional[str] = Field(None, min_length=2, max_length=150)
     phone_number: Optional[str] = Field(None, max_length=50)
     is_active: Optional[bool] = None
+
+
+class MfaChallengeVerifyRequest(BaseModel):
+    mfa_token: str = Field(..., min_length=10)
+    code: str = Field(..., min_length=6, max_length=20)
+
+
+class MfaStatusResponse(BaseModel):
+    mfa_enabled: bool
+    mfa_enrolled_at: Optional[datetime] = None
+    backup_codes_remaining: int = 0
+    org_requires_admin_mfa: bool = False
+
+
+class MfaSetupResponse(BaseModel):
+    secret: str
+    otpauth_uri: str
+    qr_svg_data_uri: str
+
+
+class MfaConfirmRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=12)
+
+
+class MfaConfirmResponse(BaseModel):
+    mfa_enabled: bool
+    recovery_codes: List[str]
+
+
+class MfaActionWithPasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    code: str = Field(..., min_length=6, max_length=20)
 
 
 class DualTokenResponse(BaseModel):

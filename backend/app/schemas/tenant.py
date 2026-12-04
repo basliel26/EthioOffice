@@ -23,6 +23,7 @@ class OrganizationUpdate(BaseModel):
     theme_color: Optional[str] = Field(None, description="Hex color format e.g. #059669")
     status: Optional[str] = Field(None, description="TRIAL, ACTIVE, SUSPENDED, ARCHIVED")
     allowed_ip_ranges: Optional[str] = Field(None, description="Comma-separated corporate CIDRs/IPs e.g. '10.0.0.0/8, 192.168.1.0/24'")
+    mfa_enforced_for_admins: Optional[bool] = None
 
     @field_validator("tin_number")
     @classmethod
@@ -57,6 +58,7 @@ class OrganizationResponse(BaseModel):
     storage_limit_bytes: int
     used_storage_bytes: int
     allowed_ip_ranges: Optional[str] = None
+    mfa_enforced_for_admins: bool = False
     created_at: datetime
     updated_at: datetime
 

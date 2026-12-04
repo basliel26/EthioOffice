@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Mail, Lock, Eye, EyeOff, ShieldAlert, FolderKanban } from 'lucide-react';
+import { Mail, Lock, Eye, EyeOff, ShieldAlert, FolderKanban, ShieldCheck, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -9,11 +9,13 @@ import type { SystemContext } from '../../api/types';
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { login, completeMfaLogin } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [systemContext, setSystemContext] = useState<SystemContext | null>(null);
@@ -41,19 +43,34 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
 
     try {
-      await login(email.trim(), password);
+      if (mfaChallengeToken) {
+        await completeMfaLogin(mfaChallengeToken, mfaCode.trim());
+      } else {
+        await login(email.trim(), password);
+      }
       navigate('/drive');
     } catch (err: unknown) {
       if (err && typeof err === 'object' && 'response' in err) {
-        const resp = (err as { response?: { status?: number; data?: { detail?: string | { message?: string } } } }).response;
+        const resp = (err as { response?: { status?: number; data?: { detail?: string | { code?: string; mfa_token?: string; message?: string } } } }).response;
+        const detail = resp?.data?.detail;
+        if (
+          resp?.status === 403 &&
+          detail &&
+          typeof detail === 'object' &&
+          detail.code === 'MFA_REQUIRED' &&
+          detail.mfa_token
+        ) {
+          setMfaChallengeToken(detail.mfa_token);
+          setMfaCode('');
+          setError(null);
+          return;
+        }
         if (resp?.status === 423) {
-          const detail = resp.data?.detail;
           const msg = typeof detail === 'string' ? detail : detail?.message || 'Account is temporarily locked due to failed attempts. Please try again later.';
           setError(msg);
         } else if (resp?.status && resp.status >= 500) {
           setError(`Server or database connection error (HTTP ${resp.status}). Please verify PostgreSQL connectivity.`);
         } else {
-          const detail = resp?.data?.detail;
           const msg = typeof detail === 'string' ? detail : detail?.message || 'Invalid email or password. Please check your credentials.';
           setError(msg);
         }
@@ -103,52 +120,104 @@ export const LoginPage: React.FC = () => {
               </div>
             )}
 
-            <Input
-              label="Work email"
-              labelClassName="text-sm font-bold text-slate-950 mb-1.5"
-              inputSize="lg"
-              type="email"
-              placeholder="name@organization.et"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              leftIcon={<Mail className="w-4 h-4" />}
-              required
-              autoFocus
-            />
+            {mfaChallengeToken ? (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 flex items-start gap-3">
+                  <ShieldCheck className="w-5 h-5 text-slate-700 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">Two-Factor Verification</div>
+                    <p className="text-[13px] text-slate-500 mt-0.5">
+                      Enter the 6-digit code from your authenticator app or a saved recovery code.
+                    </p>
+                  </div>
+                </div>
 
-            <div>
-              <Input
-                label="Password"
-                labelClassName="text-sm font-bold text-slate-950 mb-1.5"
-                inputSize="lg"
-                type={showPassword ? 'text' : 'password'}
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                leftIcon={<Lock className="w-4 h-4" />}
-                rightIcon={
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="text-slate-400 hover:text-slate-600 focus:outline-none"
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                }
-                required
-              />
-            </div>
+                <Input
+                  label="Verification Code"
+                  labelClassName="text-sm font-bold text-slate-950 mb-1.5"
+                  inputSize="lg"
+                  type="text"
+                  placeholder="123456 or XXXX-XXXX"
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  leftIcon={<ShieldCheck className="w-4 h-4" />}
+                  required
+                  autoFocus
+                />
 
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              className="w-full mt-2 font-bold text-base py-3 rounded-xl shadow-sm tracking-wide"
-              isLoading={isLoading}
-            >
-              <span className="font-bold text-base tracking-wide text-white">Sign in</span>
-            </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  className="w-full font-bold text-base py-3 rounded-xl shadow-sm tracking-wide"
+                  isLoading={isLoading}
+                >
+                  <span className="font-bold text-base tracking-wide text-white">Verify & Sign In</span>
+                </Button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMfaChallengeToken(null);
+                    setMfaCode('');
+                    setError(null);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 text-sm font-medium text-slate-500 hover:text-slate-800 py-1"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back to email & password</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                <Input
+                  label="Work email"
+                  labelClassName="text-sm font-bold text-slate-950 mb-1.5"
+                  inputSize="lg"
+                  type="email"
+                  placeholder="name@organization.et"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  leftIcon={<Mail className="w-4 h-4" />}
+                  required
+                  autoFocus
+                />
+
+                <div>
+                  <Input
+                    label="Password"
+                    labelClassName="text-sm font-bold text-slate-950 mb-1.5"
+                    inputSize="lg"
+                    type={showPassword ? 'text' : 'password'}
+                    placeholder="••••••••"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    leftIcon={<Lock className="w-4 h-4" />}
+                    rightIcon={
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="text-slate-400 hover:text-slate-600 focus:outline-none"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    }
+                    required
+                  />
+                </div>
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  className="w-full mt-2 font-bold text-base py-3 rounded-xl shadow-sm tracking-wide"
+                  isLoading={isLoading}
+                >
+                  <span className="font-bold text-base tracking-wide text-white">Sign in</span>
+                </Button>
+              </>
+            )}
           </form>
 
           {/* Demo Quick Fills */}

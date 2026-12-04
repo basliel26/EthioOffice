@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 import enum
 from sqlalchemy import Column, String, Boolean, BigInteger, Integer, DateTime, Enum, ForeignKey
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 
@@ -33,6 +33,14 @@ class User(Base):
     # Enterprise Security: Account Lockout & Brute-Force Defense
     failed_login_attempts = Column(Integer, default=0, nullable=False)
     locked_until = Column(DateTime(timezone=True), nullable=True)
+
+    # Enterprise Identity: TOTP Multi-Factor Authentication & Directory Sync
+    mfa_enabled = Column(Boolean, default=False, nullable=False)
+    mfa_secret_encrypted = Column(String(512), nullable=True)
+    mfa_pending_secret_encrypted = Column(String(512), nullable=True)
+    mfa_backup_codes_hashes = Column(JSONB, nullable=True)
+    mfa_enrolled_at = Column(DateTime(timezone=True), nullable=True)
+    external_directory_dn = Column(String(512), nullable=True)
     
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)

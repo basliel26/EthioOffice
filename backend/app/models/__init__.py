@@ -15,6 +15,7 @@ from app.models.share_link import ShareLink, LinkAccessType
 from app.models.favorite import UserFavorite
 from app.models.notification import Notification
 from app.models.letter_attachment import LetterAttachment
+from app.models.directory import DirectoryConfig
 
 __all__ = [
     "Base",
@@ -48,4 +49,5 @@ __all__ = [
     "UserFavorite",
     "Notification",
     "LetterAttachment",
+    "DirectoryConfig",
 ]

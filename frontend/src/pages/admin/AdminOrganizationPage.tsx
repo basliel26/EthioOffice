@@ -16,10 +16,13 @@ import {
   Pencil,
   Sparkles,
   Copy,
+  ServerCog,
+  Play,
 } from 'lucide-react';
 import {
   authApi,
   departmentsApi,
+  directoryApi,
   filesApi,
   licensesApi,
   organizationsApi,
@@ -28,6 +31,9 @@ import type {
   CurrentLicenseInfo,
   DepartmentItem,
   DepartmentMemberItem,
+  DirectoryConfigInfo,
+  DirectorySyncResult,
+  DirectoryTestResult,
   LicenseGeneratedInfo,
   LicenseHistoryItem,
   OrganizationDetail,
@@ -40,7 +46,7 @@ import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { getApiErrorMessage } from '../../utils/error';
 
-type OrgTab = 'overview' | 'departments' | 'licensing';
+type OrgTab = 'overview' | 'departments' | 'licensing' | 'directory';
 
 const FIELD_LABEL_CLASS = 'block text-sm font-medium text-slate-700 mb-1.5';
 const FIELD_CLASS =
@@ -78,7 +84,27 @@ export const AdminOrganizationPage: React.FC = () => {
   const [themeColor, setThemeColor] = useState('#0f172a');
   const [logoUrl, setLogoUrl] = useState('');
   const [allowedIpRanges, setAllowedIpRanges] = useState('');
+  const [mfaEnforcedForAdmins, setMfaEnforcedForAdmins] = useState(false);
   const [isSavingOrg, setIsSavingOrg] = useState(false);
+
+  // Enterprise Directory Sync (LDAP / AD) State
+  const [dirConfig, setDirConfig] = useState<DirectoryConfigInfo | null>(null);
+  const [dirEnabled, setDirEnabled] = useState(false);
+  const [dirServerUrl, setDirServerUrl] = useState('');
+  const [dirUseSsl, setDirUseSsl] = useState(true);
+  const [dirBaseDn, setDirBaseDn] = useState('');
+  const [dirBindDn, setDirBindDn] = useState('');
+  const [dirBindPassword, setDirBindPassword] = useState('');
+  const [dirSearchFilter, setDirSearchFilter] = useState('(&(objectClass=person)(mail=*))');
+  const [dirEmailAttr, setDirEmailAttr] = useState('mail');
+  const [dirNameAttr, setDirNameAttr] = useState('displayName');
+  const [dirDeptAttr, setDirDeptAttr] = useState('department');
+  const [dirDefaultRole, setDirDefaultRole] = useState<'STAFF' | 'MANAGER'>('STAFF');
+  const [isSavingDir, setIsSavingDir] = useState(false);
+  const [isTestingDir, setIsTestingDir] = useState(false);
+  const [isSyncingDir, setIsSyncingDir] = useState(false);
+  const [dirTestResult, setDirTestResult] = useState<DirectoryTestResult | null>(null);
+  const [dirSyncResult, setDirSyncResult] = useState<DirectorySyncResult | null>(null);
 
   // Create / Edit Department Modal
   const [showDeptModal, setShowDeptModal] = useState(false);
@@ -126,18 +152,34 @@ export const AdminOrganizationPage: React.FC = () => {
     setThemeColor(detail.theme_color || '#0f172a');
     setLogoUrl(detail.logo_url || '');
     setAllowedIpRanges(detail.allowed_ip_ranges || '');
+    setMfaEnforcedForAdmins(Boolean(detail.mfa_enforced_for_admins));
+  };
+
+  const syncDirForm = (cfg: DirectoryConfigInfo) => {
+    setDirEnabled(Boolean(cfg.enabled));
+    setDirServerUrl(cfg.server_url || '');
+    setDirUseSsl(cfg.use_ssl);
+    setDirBaseDn(cfg.base_dn || '');
+    setDirBindDn(cfg.bind_dn || '');
+    setDirBindPassword('');
+    setDirSearchFilter(cfg.user_search_filter || '(&(objectClass=person)(mail=*))');
+    setDirEmailAttr(cfg.email_attribute || 'mail');
+    setDirNameAttr(cfg.name_attribute || 'displayName');
+    setDirDeptAttr(cfg.department_attribute || 'department');
+    setDirDefaultRole(cfg.default_role === 'MANAGER' ? 'MANAGER' : 'STAFF');
   };
 
   const loadAll = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [orgRes, analyticsRes, deptsRes, licRes, histRes, usersRes] = await Promise.allSettled([
+      const [orgRes, analyticsRes, deptsRes, licRes, histRes, usersRes, dirRes] = await Promise.allSettled([
         organizationsApi.getProfile(),
         filesApi.getAnalytics(),
         departmentsApi.list(),
         licensesApi.getCurrent(),
         licensesApi.getHistory(),
         authApi.listUsers(),
+        directoryApi.getConfig(),
       ]);
 
       if (orgRes.status === 'fulfilled') {
@@ -151,6 +193,10 @@ export const AdminOrganizationPage: React.FC = () => {
       if (licRes.status === 'fulfilled') setLicenseInfo(licRes.value);
       if (histRes.status === 'fulfilled') setLicenseHistory(histRes.value);
       if (usersRes.status === 'fulfilled') setUsers(usersRes.value);
+      if (dirRes.status === 'fulfilled') {
+        setDirConfig(dirRes.value);
+        syncDirForm(dirRes.value);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -192,6 +238,7 @@ export const AdminOrganizationPage: React.FC = () => {
         theme_color: trimmedColor || undefined,
         logo_url: logoUrl.trim() || undefined,
         allowed_ip_ranges: allowedIpRanges.trim(),
+        mfa_enforced_for_admins: mfaEnforcedForAdmins,
       });
       setOrgDetail(updated);
       syncOrgForm(updated);
@@ -316,6 +363,66 @@ export const AdminOrganizationPage: React.FC = () => {
       setCopiedGeneratedKey(true);
     } catch {
       // clipboard fallback ignored
+    }
+  };
+
+  const handleSaveDirectoryConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBanner(null);
+    setDirTestResult(null);
+    setIsSavingDir(true);
+    try {
+      const saved = await directoryApi.saveConfig({
+        enabled: dirEnabled,
+        server_url: dirServerUrl.trim(),
+        use_ssl: dirUseSsl,
+        base_dn: dirBaseDn.trim(),
+        bind_dn: dirBindDn.trim(),
+        bind_password: dirBindPassword || undefined,
+        user_search_filter: dirSearchFilter.trim(),
+        email_attribute: dirEmailAttr.trim(),
+        name_attribute: dirNameAttr.trim(),
+        department_attribute: dirDeptAttr.trim(),
+        default_role: dirDefaultRole,
+      });
+      setDirConfig(saved);
+      syncDirForm(saved);
+      setBanner({ type: 'success', text: 'Directory synchronization configuration saved.' });
+    } catch (err) {
+      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to save directory configuration.') });
+    } finally {
+      setIsSavingDir(false);
+    }
+  };
+
+  const handleTestDirectoryConnection = async () => {
+    setBanner(null);
+    setDirTestResult(null);
+    setIsTestingDir(true);
+    try {
+      const res = await directoryApi.testConnection();
+      setDirTestResult(res);
+    } catch (err) {
+      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Directory connection test failed.') });
+    } finally {
+      setIsTestingDir(false);
+    }
+  };
+
+  const handleRunDirectorySync = async (dryRun: boolean) => {
+    setBanner(null);
+    setDirSyncResult(null);
+    setIsSyncingDir(true);
+    try {
+      const res = await directoryApi.runSync(dryRun);
+      setDirSyncResult(res);
+      if (!dryRun) {
+        await loadAll();
+      }
+    } catch (err) {
+      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Directory synchronization failed.') });
+    } finally {
+      setIsSyncingDir(false);
     }
   };
 
@@ -472,6 +579,7 @@ export const AdminOrganizationPage: React.FC = () => {
             { id: 'overview', label: 'Profile & Storage', icon: Building2 },
             { id: 'departments', label: `Departments (${departments.length})`, icon: Layers },
             { id: 'licensing', label: 'License & Entitlements', icon: KeyRound },
+            { id: 'directory', label: 'Directory Sync', icon: ServerCog },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -589,6 +697,24 @@ export const AdminOrganizationPage: React.FC = () => {
                 <p className="text-[13px] text-slate-500 mt-1.5">
                   Restricts employee authentication requests to approved corporate networks or VPN gateways.
                 </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    Require Two-Factor Authentication for Administrators
+                  </div>
+                  <p className="text-[13px] text-slate-500">
+                    Mandates authenticator-app 2FA for all ADMIN and SUPER_ADMIN accounts in this tenant.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Require 2FA for administrators"
+                  checked={mfaEnforcedForAdmins}
+                  onChange={(e) => setMfaEnforcedForAdmins(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-blue-500 shrink-0"
+                />
               </div>
 
               <div className="flex justify-end pt-3 border-t border-slate-100">
@@ -940,6 +1066,224 @@ export const AdminOrganizationPage: React.FC = () => {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* TAB 4: Directory Sync (LDAP / AD) */}
+      {activeTab === 'directory' && (
+        <div className="space-y-6">
+          {!dirConfig?.licensed ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-8 text-center space-y-3">
+              <ServerCog className="w-10 h-10 text-slate-300 mx-auto" />
+              <h2 className="text-base font-bold text-slate-900">
+                LDAP & Active Directory Sync Requires Enterprise Tier
+              </h2>
+              <p className="text-sm text-slate-500 max-w-xl mx-auto">
+                Upgrade your organization license to Enterprise to synchronize corporate Active Directory or OpenLDAP accounts and departments automatically.
+              </p>
+              <div>
+                <Button variant="primary" size="sm" onClick={() => setActiveTab('licensing')}>
+                  View License & Upgrade
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200/80 flex items-center justify-center text-slate-700">
+                    <ServerCog className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">Active Directory / LDAP Synchronization</h2>
+                    <p className="text-[13px] text-slate-500">
+                      {dirConfig.last_sync_at
+                        ? `Last sync (${dirConfig.last_sync_status}): ${dirConfig.last_sync_summary || formatDate(dirConfig.last_sync_at)}`
+                        : 'Configure your corporate LDAP/AD bind and attribute mappings.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleTestDirectoryConnection}
+                    isLoading={isTestingDir}
+                    disabled={!dirConfig.configured}
+                  >
+                    Test Connection
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => handleRunDirectorySync(true)}
+                    isLoading={isSyncingDir}
+                    disabled={!dirConfig.configured}
+                  >
+                    Dry Run
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    leftIcon={<Play className="w-3.5 h-3.5" />}
+                    onClick={() => handleRunDirectorySync(false)}
+                    isLoading={isSyncingDir}
+                    disabled={!dirConfig.configured || !dirEnabled}
+                  >
+                    Sync Now
+                  </Button>
+                </div>
+              </div>
+
+              {dirTestResult && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2">
+                  <div className="text-sm font-semibold text-emerald-950">{dirTestResult.message}</div>
+                  {dirTestResult.sample_users.length > 0 && (
+                    <div className="text-[13px] text-emerald-900 space-y-1">
+                      {dirTestResult.sample_users.map((u) => (
+                        <div key={u.dn}>
+                          {u.full_name} ({u.email}){u.department ? ` · ${u.department}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {dirSyncResult && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+                  <div className="text-sm font-semibold text-slate-900">
+                    {dirSyncResult.dry_run ? 'Dry Run Preview' : 'Synchronization Complete'} ·{' '}
+                    {dirSyncResult.matched_entries} matched ({dirSyncResult.created_count} created,{' '}
+                    {dirSyncResult.updated_count} updated, {dirSyncResult.skipped_count} skipped,{' '}
+                    {dirSyncResult.department_assignments} department links)
+                  </div>
+                  {dirSyncResult.errors.length > 0 && (
+                    <ul className="text-[13px] text-red-700 list-disc pl-5">
+                      {dirSyncResult.errors.map((errMsg, idx) => (
+                        <li key={idx}>{errMsg}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveDirectoryConfig} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    label="LDAP / AD Server URL"
+                    labelClassName={FIELD_LABEL_CLASS}
+                    placeholder="ldaps://ad.company.et:636"
+                    value={dirServerUrl}
+                    onChange={(e) => setDirServerUrl(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="Base Search DN"
+                    labelClassName={FIELD_LABEL_CLASS}
+                    placeholder="DC=company,DC=et"
+                    value={dirBaseDn}
+                    onChange={(e) => setDirBaseDn(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    label="Service Bind DN"
+                    labelClassName={FIELD_LABEL_CLASS}
+                    placeholder="CN=svc-ethiooffice,OU=ServiceAccounts,DC=company,DC=et"
+                    value={dirBindDn}
+                    onChange={(e) => setDirBindDn(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label={
+                      dirConfig.has_bind_password
+                        ? 'Bind Password (leave blank to keep existing)'
+                        : 'Bind Password'
+                    }
+                    labelClassName={FIELD_LABEL_CLASS}
+                    type="password"
+                    placeholder="••••••••"
+                    value={dirBindPassword}
+                    onChange={(e) => setDirBindPassword(e.target.value)}
+                  />
+                </div>
+
+                <Input
+                  label="LDAP User Filter"
+                  labelClassName={FIELD_LABEL_CLASS}
+                  value={dirSearchFilter}
+                  onChange={(e) => setDirSearchFilter(e.target.value)}
+                  required
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+                  <Input
+                    label="Email Attribute"
+                    labelClassName={FIELD_LABEL_CLASS}
+                    value={dirEmailAttr}
+                    onChange={(e) => setDirEmailAttr(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="Full Name Attribute"
+                    labelClassName={FIELD_LABEL_CLASS}
+                    value={dirNameAttr}
+                    onChange={(e) => setDirNameAttr(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="Department Attribute"
+                    labelClassName={FIELD_LABEL_CLASS}
+                    value={dirDeptAttr}
+                    onChange={(e) => setDirDeptAttr(e.target.value)}
+                    required
+                  />
+                  <div>
+                    <label className={FIELD_LABEL_CLASS}>Default Synced Role</label>
+                    <select
+                      value={dirDefaultRole}
+                      onChange={(e) => setDirDefaultRole(e.target.value as 'STAFF' | 'MANAGER')}
+                      className={FIELD_CLASS}
+                    >
+                      <option value="STAFF">Staff</option>
+                      <option value="MANAGER">Manager</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-6 pt-1">
+                  <label className="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dirUseSsl}
+                      onChange={(e) => setDirUseSsl(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-blue-500"
+                    />
+                    <span>Use LDAPS / TLS Encryption</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dirEnabled}
+                      onChange={(e) => setDirEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-blue-500"
+                    />
+                    <span>Enable Directory Synchronization</span>
+                  </label>
+                </div>
+
+                <div className="flex justify-end pt-3 border-t border-slate-100">
+                  <Button variant="primary" type="submit" isLoading={isSavingDir}>
+                    Save Directory Configuration
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
         </div>
       )}
 

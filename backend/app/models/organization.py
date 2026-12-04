@@ -36,8 +36,9 @@ class Organization(Base):
     storage_limit_bytes = Column(BigInteger, default=100 * 1024 * 1024 * 1024, nullable=False)  # Default 100 GB
     used_storage_bytes = Column(BigInteger, default=0, nullable=False)
     
-    # Enterprise Security: IP Whitelisting / Corporate LAN & VPN Subnet Fencing
+    # Enterprise Security: IP Whitelisting / Corporate LAN & VPN Subnet Fencing & Admin MFA Policy
     allowed_ip_ranges = Column(String(512), nullable=True)  # Comma-separated CIDRs e.g. "10.0.0.0/8, 192.168.1.0/24"
+    mfa_enforced_for_admins = Column(Boolean, default=False, nullable=False)
     
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
@@ -50,6 +51,7 @@ class Organization(Base):
     license_history = relationship("LicenseHistory", back_populates="organization", cascade="all, delete-orphan", order_by="desc(LicenseHistory.activated_at)")
     letter_records = relationship("LetterRegistry", back_populates="organization", cascade="all, delete-orphan")
     tags = relationship("Tag", back_populates="organization", cascade="all, delete-orphan")
+    directory_config = relationship("DirectoryConfig", back_populates="organization", uselist=False, cascade="all, delete-orphan")
 
 
 class License(Base):

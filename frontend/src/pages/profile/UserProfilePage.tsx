@@ -10,12 +10,15 @@ import {
   LogOut,
   RefreshCw,
   Building2,
+  ShieldCheck,
+  Copy,
 } from 'lucide-react';
 import { authApi } from '../../api/client';
-import type { UserSessionItem } from '../../api/types';
+import type { UserSessionItem, MfaStatusInfo, MfaSetupInfo } from '../../api/types';
 import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
+import { Modal } from '../../components/ui/Modal';
 import { getApiErrorMessage } from '../../utils/error';
 
 const FIELD_LABEL_CLASS = 'block text-sm font-medium text-slate-700 mb-1.5';
@@ -58,6 +61,22 @@ export const UserProfilePage: React.FC = () => {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [isLoggingOutAll, setIsLoggingOutAll] = useState(false);
 
+  // Two-Factor Authentication (TOTP) state
+  const [mfaStatus, setMfaStatus] = useState<MfaStatusInfo | null>(null);
+  const [mfaSetup, setMfaSetup] = useState<MfaSetupInfo | null>(null);
+  const [mfaSetupCode, setMfaSetupCode] = useState('');
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [copiedRecovery, setCopiedRecovery] = useState(false);
+  const [mfaError, setMfaError] = useState('');
+  const [mfaSuccess, setMfaSuccess] = useState('');
+  const [isBusyMfa, setIsBusyMfa] = useState(false);
+
+  // Disable / Regenerate Modal state
+  const [mfaModalMode, setMfaModalMode] = useState<'disable' | 'regenerate' | null>(null);
+  const [mfaModalPassword, setMfaModalPassword] = useState('');
+  const [mfaModalCode, setMfaModalCode] = useState('');
+  const [mfaModalError, setMfaModalError] = useState('');
+
   const loadSessions = useCallback(async () => {
     setIsLoadingSessions(true);
     setSessionsError('');
@@ -71,17 +90,26 @@ export const UserProfilePage: React.FC = () => {
     }
   }, []);
 
+  const loadMfaStatus = useCallback(async () => {
+    try {
+      const status = await authApi.getMfaStatus();
+      setMfaStatus(status);
+    } catch {
+      // ignore initial probe error
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     Promise.resolve().then(async () => {
       if (!cancelled) {
-        await loadSessions();
+        await Promise.all([loadSessions(), loadMfaStatus()]);
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [loadSessions]);
+  }, [loadSessions, loadMfaStatus]);
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -152,6 +180,90 @@ export const UserProfilePage: React.FC = () => {
     } catch (err) {
       setSessionsError(getApiErrorMessage(err, 'Failed to revoke all sessions.'));
       setIsLoggingOutAll(false);
+    }
+  };
+
+  const handleStartMfaSetup = async () => {
+    setMfaError('');
+    setMfaSuccess('');
+    setRecoveryCodes(null);
+    setIsBusyMfa(true);
+    try {
+      const setup = await authApi.beginMfaSetup();
+      setMfaSetup(setup);
+      setMfaSetupCode('');
+    } catch (err) {
+      setMfaError(getApiErrorMessage(err, 'Unable to initialize two-factor setup.'));
+    } finally {
+      setIsBusyMfa(false);
+    }
+  };
+
+  const handleConfirmMfaSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMfaError('');
+    setIsBusyMfa(true);
+    try {
+      const res = await authApi.confirmMfaSetup(mfaSetupCode.trim());
+      setRecoveryCodes(res.recovery_codes);
+      setCopiedRecovery(false);
+      setMfaSetup(null);
+      setMfaSetupCode('');
+      setMfaSuccess('Two-factor authentication is now active. Save your recovery codes below.');
+      await loadMfaStatus();
+      try {
+        const refreshed = await authApi.getMe();
+        updateUser(refreshed);
+      } catch {
+        // non-critical
+      }
+    } catch (err) {
+      setMfaError(getApiErrorMessage(err, 'Invalid authenticator verification code.'));
+    } finally {
+      setIsBusyMfa(false);
+    }
+  };
+
+  const handleMfaModalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaModalMode) return;
+    setMfaModalError('');
+    setIsBusyMfa(true);
+    try {
+      if (mfaModalMode === 'disable') {
+        await authApi.disableMfa(mfaModalPassword, mfaModalCode.trim());
+        setMfaSuccess('Two-factor authentication has been disabled.');
+        setRecoveryCodes(null);
+      } else {
+        const res = await authApi.regenerateBackupCodes(mfaModalPassword, mfaModalCode.trim());
+        setRecoveryCodes(res.recovery_codes);
+        setCopiedRecovery(false);
+        setMfaSuccess('Generated new one-time recovery codes. Previous codes are now invalid.');
+      }
+      setMfaModalMode(null);
+      setMfaModalPassword('');
+      setMfaModalCode('');
+      await loadMfaStatus();
+      try {
+        const refreshed = await authApi.getMe();
+        updateUser(refreshed);
+      } catch {
+        // non-critical
+      }
+    } catch (err) {
+      setMfaModalError(getApiErrorMessage(err, 'Verification failed.'));
+    } finally {
+      setIsBusyMfa(false);
+    }
+  };
+
+  const handleCopyRecoveryCodes = async () => {
+    if (!recoveryCodes) return;
+    try {
+      await navigator.clipboard.writeText(recoveryCodes.join('\n'));
+      setCopiedRecovery(true);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -399,6 +511,224 @@ export const UserProfilePage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* 4. Two-Factor Authentication (TOTP MFA) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-slate-100 border border-slate-200/80 flex items-center justify-center text-slate-700">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-base font-bold text-slate-900">Two-Factor Authentication (2FA)</h3>
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[13px] font-medium text-slate-700">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      mfaStatus?.mfa_enabled ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                  {mfaStatus?.mfa_enabled ? 'Enabled' : 'Not Enabled'}
+                </span>
+              </div>
+              <p className="text-[13px] text-slate-500 mt-0.5">
+                Protect your account with a 6-digit TOTP authenticator app and single-use backup codes.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {mfaStatus?.mfa_enabled ? (
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setMfaModalPassword('');
+                    setMfaModalCode('');
+                    setMfaModalError('');
+                    setMfaModalMode('regenerate');
+                  }}
+                >
+                  Regenerate Recovery Codes
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setMfaModalPassword('');
+                    setMfaModalCode('');
+                    setMfaModalError('');
+                    setMfaModalMode('disable');
+                  }}
+                >
+                  Disable 2FA
+                </Button>
+              </>
+            ) : (
+              !mfaSetup && (
+                <Button variant="primary" size="sm" onClick={handleStartMfaSetup} isLoading={isBusyMfa}>
+                  Set Up Authenticator
+                </Button>
+              )
+            )}
+          </div>
+        </div>
+
+        {mfaStatus?.org_requires_admin_mfa && !mfaStatus.mfa_enabled && (
+          <div className="flex items-center gap-2.5 p-3 rounded-xl border border-amber-200 bg-amber-50/70 text-amber-900 text-sm">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              Organization security policy requires administrators to enable Two-Factor Authentication.
+            </span>
+          </div>
+        )}
+
+        {mfaSuccess && (
+          <div className="flex items-center gap-2.5 p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 text-emerald-900 text-sm">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{mfaSuccess}</span>
+          </div>
+        )}
+
+        {mfaError && (
+          <div className="flex items-center gap-2.5 p-3 rounded-xl border border-red-200 bg-red-50/70 text-red-800 text-sm">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{mfaError}</span>
+          </div>
+        )}
+
+        {mfaStatus?.mfa_enabled && !mfaSetup && (
+          <p className="text-[13px] text-slate-600">
+            Backup recovery codes remaining: <strong>{mfaStatus.backup_codes_remaining}</strong>
+          </p>
+        )}
+
+        {mfaSetup && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 rounded-xl border border-slate-200/80 bg-slate-50/60 p-5">
+            <div className="flex flex-col items-center justify-center gap-3 bg-white rounded-xl border border-slate-200/80 p-4">
+              <img
+                src={mfaSetup.qr_svg_data_uri}
+                alt="Scan QR code with authenticator app"
+                className="w-44 h-44"
+              />
+              <div className="text-center space-y-1">
+                <p className="text-[13px] font-medium text-slate-700">Manual Setup Key</p>
+                <p className="text-[13px] font-mono text-slate-900 select-all break-all">
+                  {mfaSetup.secret}
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleConfirmMfaSetup} className="space-y-4 flex flex-col justify-between">
+              <div className="space-y-3">
+                <h4 className="text-sm font-bold text-slate-900">Verify Authenticator App</h4>
+                <p className="text-[13px] text-slate-600">
+                  Scan the QR code using Google Authenticator, Microsoft Authenticator, or FreeOTP, then enter the 6-digit code below.
+                </p>
+                <Input
+                  label="6-Digit Verification Code"
+                  labelClassName={FIELD_LABEL_CLASS}
+                  placeholder="123456"
+                  value={mfaSetupCode}
+                  onChange={(e) => setMfaSetupCode(e.target.value)}
+                  required
+                  autoFocus
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" type="button" onClick={() => setMfaSetup(null)}>
+                  Cancel
+                </Button>
+                <Button variant="primary" type="submit" isLoading={isBusyMfa}>
+                  Verify & Activate
+                </Button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {recoveryCodes && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-bold text-emerald-950">One-Time Backup Recovery Codes</h4>
+                <p className="text-[13px] text-emerald-800">
+                  Store these safely. Each code works once if you lose access to your authenticator device.
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<Copy className="w-3.5 h-3.5" />}
+                onClick={handleCopyRecoveryCodes}
+              >
+                {copiedRecovery ? 'Copied' : 'Copy All'}
+              </Button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {recoveryCodes.map((rc) => (
+                <code
+                  key={rc}
+                  className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-center text-[13px] font-mono font-semibold text-slate-900"
+                >
+                  {rc}
+                </code>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Disable / Regenerate Recovery Codes Modal */}
+      <Modal
+        isOpen={Boolean(mfaModalMode)}
+        onClose={() => setMfaModalMode(null)}
+        icon={<ShieldCheck className="w-5 h-5" />}
+        title={mfaModalMode === 'disable' ? 'Disable Two-Factor Authentication' : 'Regenerate Recovery Codes'}
+        description="Confirm your password and a valid authenticator code."
+      >
+        <form onSubmit={handleMfaModalSubmit} className="space-y-4">
+          {mfaModalError && (
+            <div className="rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-sm text-red-800">
+              {mfaModalError}
+            </div>
+          )}
+
+          <Input
+            label="Current Password"
+            labelClassName={FIELD_LABEL_CLASS}
+            type="password"
+            value={mfaModalPassword}
+            onChange={(e) => setMfaModalPassword(e.target.value)}
+            required
+            autoFocus
+          />
+
+          <Input
+            label={mfaModalMode === 'disable' ? '6-Digit Code or Backup Code' : '6-Digit Authenticator Code'}
+            labelClassName={FIELD_LABEL_CLASS}
+            placeholder="123456"
+            value={mfaModalCode}
+            onChange={(e) => setMfaModalCode(e.target.value)}
+            required
+          />
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <Button variant="ghost" type="button" onClick={() => setMfaModalMode(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant={mfaModalMode === 'disable' ? 'danger' : 'primary'}
+              type="submit"
+              isLoading={isBusyMfa}
+            >
+              {mfaModalMode === 'disable' ? 'Disable 2FA' : 'Generate New Codes'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

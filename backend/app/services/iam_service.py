@@ -6,7 +6,23 @@ from datetime import datetime, timedelta, timezone
 from typing import Tuple, Optional, List
 from sqlalchemy.orm import Session, joinedload
 from app.core.config import settings
-from app.core.security import verify_password, get_password_hash, create_access_token
+from app.core.security import (
+    verify_password,
+    get_password_hash,
+    create_access_token,
+    create_mfa_challenge_token,
+    decode_mfa_challenge_token,
+)
+from app.core.mfa import (
+    build_otpauth_uri,
+    consume_backup_code,
+    decrypt_secret,
+    encrypt_secret,
+    generate_backup_codes,
+    generate_totp_secret,
+    render_qr_svg_data_uri,
+    verify_totp_code,
+)
 from app.models.user import User, UserRole
 from app.models.department import UserDepartment
 from app.models.user_session import UserSession
@@ -34,6 +50,12 @@ class AccountLockedError(Exception):
 
 class IPAccessRestrictedError(Exception):
     pass
+
+
+class MFARequiredError(Exception):
+    def __init__(self, mfa_token: str, message: str = "Two-factor authentication code required"):
+        self.mfa_token = mfa_token
+        super().__init__(message)
 
 
 class IAMService:
@@ -83,13 +105,72 @@ class IAMService:
         )
 
     @classmethod
+    def _issue_session_tokens(
+        cls,
+        db: Session,
+        user: User,
+        client_ip: Optional[str] = None,
+        user_agent: Optional[str] = None,
+        extra_audit_details: Optional[dict] = None,
+    ) -> Tuple[User, str, str]:
+        raw_refresh_token = secrets.token_urlsafe(32)
+        token_hash = cls._hash_token(raw_refresh_token)
+
+        session = UserSession(
+            user_id=user.id,
+            token_hash=token_hash,
+            client_ip=client_ip,
+            user_agent=user_agent,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
+        )
+        db.add(session)
+
+        details = {"user_agent": user_agent[:128] if user_agent else None}
+        if extra_audit_details:
+            details.update(extra_audit_details)
+
+        cls._record_auth_audit(
+            db=db,
+            user=user,
+            action=AuditAction.LOGIN,
+            client_ip=client_ip,
+            user_agent=user_agent,
+            severity="INFO",
+            status="SUCCESS",
+            details=details,
+        )
+        db.commit()
+
+        access_token = create_access_token(
+            subject=user.id,
+            organization_id=user.organization_id,
+            role=user.role.value if hasattr(user.role, "value") else str(user.role),
+        )
+        return user, access_token, raw_refresh_token
+
+    @classmethod
+    def _verify_user_mfa_code(cls, db: Session, user: User, code: str) -> bool:
+        if not user.mfa_enabled or not user.mfa_secret_encrypted:
+            return False
+        secret = decrypt_secret(user.mfa_secret_encrypted)
+        if verify_totp_code(secret, code):
+            return True
+        matched_backup, remaining_hashes = consume_backup_code(code, user.mfa_backup_codes_hashes)
+        if matched_backup:
+            user.mfa_backup_codes_hashes = remaining_hashes
+            db.flush()
+            return True
+        return False
+
+    @classmethod
     def authenticate(
         cls,
         db: Session,
         email: str,
         password: str,
         client_ip: Optional[str] = None,
-        user_agent: Optional[str] = None
+        user_agent: Optional[str] = None,
+        mfa_code: Optional[str] = None,
     ) -> Tuple[User, str, str]:
         """
         Authenticates an employee with timing-attack prevention, issues a short-lived
@@ -238,41 +319,40 @@ class IAMService:
         if hasattr(user.organization, "status") and str(user.organization.status.value if hasattr(user.organization.status, "value") else user.organization.status) == "SUSPENDED":
             raise AuthenticationError("የድርጅቱ አገልግሎት ለጊዜው ታግዷል፤ እባክዎ የስርዓት አስተዳዳሪውን ያነጋግሩ (Organization subscription is suspended. Please contact your administrator)")
 
-        # Generate refresh token
-        raw_refresh_token = secrets.token_urlsafe(32)
-        token_hash = cls._hash_token(raw_refresh_token)
+        # Enterprise Multi-Factor Authentication check
+        if user.mfa_enabled and user.mfa_secret_encrypted:
+            if mfa_code and mfa_code.strip():
+                if not cls._verify_user_mfa_code(db, user, mfa_code):
+                    cls._record_auth_audit(
+                        db=db,
+                        user=user,
+                        action=AuditAction.LOGIN,
+                        client_ip=client_ip,
+                        user_agent=user_agent,
+                        severity="WARNING",
+                        status="FAILED",
+                        details={"reason": "Invalid MFA verification code"},
+                    )
+                    db.commit()
+                    raise AuthenticationError("Invalid two-factor authentication code")
+                return cls._issue_session_tokens(
+                    db=db,
+                    user=user,
+                    client_ip=client_ip,
+                    user_agent=user_agent,
+                    extra_audit_details={"mfa_verified": True},
+                )
 
-        # Create session record
-        session = UserSession(
-            user_id=user.id,
-            token_hash=token_hash,
-            client_ip=client_ip,
-            user_agent=user_agent,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
-        )
-        db.add(session)
+            db.commit()
+            challenge_token = create_mfa_challenge_token(user.id, user.organization_id)
+            raise MFARequiredError(mfa_token=challenge_token)
 
-        # Audit log login
-        cls._record_auth_audit(
+        return cls._issue_session_tokens(
             db=db,
             user=user,
-            action=AuditAction.LOGIN,
             client_ip=client_ip,
             user_agent=user_agent,
-            severity="INFO",
-            status="SUCCESS",
-            details={"user_agent": user_agent[:128] if user_agent else None},
         )
-        db.commit()
-
-        # Generate access token
-        access_token = create_access_token(
-            subject=user.id,
-            organization_id=user.organization_id,
-            role=user.role.value if hasattr(user.role, "value") else str(user.role)
-        )
-
-        return user, access_token, raw_refresh_token
 
     @classmethod
     def rotate_refresh_token(
@@ -804,4 +884,184 @@ class IAMService:
         if not user:
             raise AuthenticationError("User not found")
         return cls.revoke_session(db, user.id, session_id)
+
+    @classmethod
+    def verify_mfa_challenge(
+        cls,
+        db: Session,
+        mfa_token: str,
+        code: str,
+        client_ip: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Tuple[User, str, str]:
+        payload = decode_mfa_challenge_token(mfa_token)
+        if not payload:
+            raise TokenInvalidError("MFA challenge token is invalid or expired")
+
+        try:
+            user_id = uuid.UUID(payload["sub"])
+        except Exception:
+            raise TokenInvalidError("Malformed MFA challenge subject")
+
+        user = db.query(User).filter(User.id == user_id).first()
+        if not user or not user.is_active:
+            raise AuthenticationError("User account is inactive or not found")
+        if user.is_locked:
+            raise AccountLockedError("User account is temporarily locked")
+        if not user.mfa_enabled or not user.mfa_secret_encrypted:
+            raise AuthenticationError("Two-factor authentication is not active for this account")
+
+        if not cls._verify_user_mfa_code(db, user, code):
+            cls._record_auth_audit(
+                db=db,
+                user=user,
+                action=AuditAction.LOGIN,
+                client_ip=client_ip,
+                user_agent=user_agent,
+                severity="WARNING",
+                status="FAILED",
+                details={"reason": "Invalid MFA verification code"},
+            )
+            db.commit()
+            raise AuthenticationError("Invalid authenticator or recovery code")
+
+        return cls._issue_session_tokens(
+            db=db,
+            user=user,
+            client_ip=client_ip,
+            user_agent=user_agent,
+            extra_audit_details={"mfa_verified": True},
+        )
+
+    @classmethod
+    def begin_mfa_setup(cls, db: Session, user: User) -> dict:
+        secret = generate_totp_secret()
+        user.mfa_pending_secret_encrypted = encrypt_secret(secret)
+        db.commit()
+
+        otpauth_uri = build_otpauth_uri(secret, user.email)
+        return {
+            "secret": secret,
+            "otpauth_uri": otpauth_uri,
+            "qr_svg_data_uri": render_qr_svg_data_uri(otpauth_uri),
+        }
+
+    @classmethod
+    def confirm_mfa_setup(cls, db: Session, user: User, code: str) -> List[str]:
+        if not user.mfa_pending_secret_encrypted:
+            raise AuthenticationError("No pending MFA setup found. Start setup again.")
+
+        secret = decrypt_secret(user.mfa_pending_secret_encrypted)
+        if not verify_totp_code(secret, code):
+            raise AuthenticationError("Invalid authenticator code. Verify your device clock and try again.")
+
+        plaintext_codes, code_hashes = generate_backup_codes(8)
+        user.mfa_secret_encrypted = user.mfa_pending_secret_encrypted
+        user.mfa_pending_secret_encrypted = None
+        user.mfa_enabled = True
+        user.mfa_enrolled_at = datetime.now(timezone.utc)
+        user.mfa_backup_codes_hashes = code_hashes
+
+        audit = AuditLog(
+            organization_id=user.organization_id,
+            user_id=user.id,
+            action=AuditAction.CONFIG_CHANGE,
+            target_type="USER",
+            target_id=user.id,
+            target_name=user.full_name,
+            details={"action": "MFA_ENABLED"},
+        )
+        db.add(audit)
+        db.commit()
+        return plaintext_codes
+
+    @classmethod
+    def disable_mfa(cls, db: Session, user: User, current_password: str, code: str) -> None:
+        if not verify_password(current_password, user.hashed_password):
+            raise AuthenticationError("Current password is incorrect")
+        if user.is_admin and getattr(user.organization, "mfa_enforced_for_admins", False):
+            raise AuthenticationError(
+                "Two-factor authentication is mandatory for administrators by organization policy"
+            )
+        if not cls._verify_user_mfa_code(db, user, code):
+            raise AuthenticationError("Invalid authenticator or recovery code")
+
+        user.mfa_enabled = False
+        user.mfa_secret_encrypted = None
+        user.mfa_pending_secret_encrypted = None
+        user.mfa_backup_codes_hashes = None
+        user.mfa_enrolled_at = None
+
+        audit = AuditLog(
+            organization_id=user.organization_id,
+            user_id=user.id,
+            action=AuditAction.CONFIG_CHANGE,
+            target_type="USER",
+            target_id=user.id,
+            target_name=user.full_name,
+            details={"action": "MFA_DISABLED"},
+        )
+        db.add(audit)
+        db.commit()
+
+    @classmethod
+    def regenerate_backup_codes(cls, db: Session, user: User, current_password: str, code: str) -> List[str]:
+        if not verify_password(current_password, user.hashed_password):
+            raise AuthenticationError("Current password is incorrect")
+        if not user.mfa_enabled or not user.mfa_secret_encrypted:
+            raise AuthenticationError("Two-factor authentication is not enabled")
+        secret = decrypt_secret(user.mfa_secret_encrypted)
+        if not verify_totp_code(secret, code):
+            raise AuthenticationError("Invalid 6-digit authenticator code")
+
+        plaintext_codes, code_hashes = generate_backup_codes(8)
+        user.mfa_backup_codes_hashes = code_hashes
+        audit = AuditLog(
+            organization_id=user.organization_id,
+            user_id=user.id,
+            action=AuditAction.CONFIG_CHANGE,
+            target_type="USER",
+            target_id=user.id,
+            target_name=user.full_name,
+            details={"action": "MFA_BACKUP_CODES_REGENERATED"},
+        )
+        db.add(audit)
+        db.commit()
+        return plaintext_codes
+
+    @classmethod
+    def admin_reset_user_mfa(
+        cls,
+        db: Session,
+        org_id: uuid.UUID,
+        user_id: uuid.UUID,
+        actor: User,
+    ) -> bool:
+        if not (actor.is_admin or actor.is_superuser):
+            raise AuthenticationError("Admin privileges required")
+        user = db.query(User).filter(User.id == user_id, User.organization_id == org_id).first()
+        if not user:
+            raise AuthenticationError("User not found")
+        if user.is_superuser and not actor.is_superuser:
+            raise AuthenticationError("Cannot reset MFA for a Super Admin")
+
+        user.mfa_enabled = False
+        user.mfa_secret_encrypted = None
+        user.mfa_pending_secret_encrypted = None
+        user.mfa_backup_codes_hashes = None
+        user.mfa_enrolled_at = None
+        db.query(UserSession).filter(UserSession.user_id == user.id).delete()
+
+        audit = AuditLog(
+            organization_id=org_id,
+            user_id=actor.id,
+            action=AuditAction.USER_UPDATE,
+            target_type="USER",
+            target_id=user.id,
+            target_name=user.full_name,
+            details={"action": "MFA_RESET_BY_ADMIN", "target_email": user.email},
+        )
+        db.add(audit)
+        db.commit()
+        return True
 

@@ -26,6 +26,7 @@ class OrganizationSummary(BaseModel):
     logo_url: Optional[str] = None
     theme_color: str
     allowed_ip_ranges: Optional[str] = None
+    mfa_enforced_for_admins: bool = False
 
     # Real-time enterprise license status context
     license_tier: Optional[str] = None
@@ -45,6 +46,7 @@ class UserResponse(BaseModel):
     role: str
     is_active: bool = True
     is_locked: bool = False
+    mfa_enabled: bool = False
     avatar_url: Optional[str]
     organization: OrganizationSummary
     departments: List[DepartmentSummary]

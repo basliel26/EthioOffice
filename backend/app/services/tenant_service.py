@@ -121,6 +121,12 @@ class TenantService:
                             raise ValueError(f"ትክክለኛ ያልሆነ የኢንተርኔት አድራሻ (Invalid CIDR or IP: '{t}')")
             changes["allowed_ip_ranges"] = {"old": org.allowed_ip_ranges, "new": payload.allowed_ip_ranges}
             org.allowed_ip_ranges = payload.allowed_ip_ranges.strip() if payload.allowed_ip_ranges.strip() else None
+        if payload.mfa_enforced_for_admins is not None and payload.mfa_enforced_for_admins != org.mfa_enforced_for_admins:
+            changes["mfa_enforced_for_admins"] = {
+                "old": org.mfa_enforced_for_admins,
+                "new": payload.mfa_enforced_for_admins,
+            }
+            org.mfa_enforced_for_admins = payload.mfa_enforced_for_admins
 
         if changes:
             audit = AuditLog(
