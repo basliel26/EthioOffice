@@ -36,6 +36,7 @@ class FileSearchIndex(Base):
 
     __table_args__ = (
         Index("ix_file_search_vector", "search_vector", postgresql_using="gin"),
+        Index("ix_file_search_name_trgm", "file_name", postgresql_using="gin", postgresql_ops={"file_name": "gin_trgm_ops"}),
     )
 
     # Relationships

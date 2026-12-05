@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 import enum
-from sqlalchemy import Column, String, Text, DateTime, ForeignKey, Enum, Date, Integer
+from sqlalchemy import Column, String, Text, DateTime, ForeignKey, Enum, Date, Integer, Index, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from app.core.database import Base
@@ -142,6 +142,17 @@ class LetterSequence(Base):
     
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+
+    __table_args__ = (
+        Index(
+            "uq_letter_seq_org_dept_year_type",
+            "organization_id",
+            text("COALESCE(department_id, '00000000-0000-0000-0000-000000000000'::uuid)"),
+            "fiscal_year",
+            "counter_type",
+            unique=True,
+        ),
+    )
 
     organization = relationship("Organization")
     department = relationship("Department")
